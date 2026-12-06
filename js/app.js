@@ -1,0 +1,670 @@
+import {
+  APP_VERSION,
+  DEFAULT_FX_RATES,
+  DEFAULT_TOP_MOBILE_CHANNELS,
+  DEFAULT_TW_CALENDAR_OVERRIDES,
+  MERCHANT_DISAMBIGUATION,
+  MOBILE_PAYMENT_CHANNELS,
+  OVERSEAS_ACQUIRER_MERCHANTS,
+  PAYMENT_CHANNEL_BANK_RESTRICTIONS,
+  TICKET_BRAND_ORDER,
+  normalizeMerchantText,
+} from "./constants.js";
+import { deleteById, loadAllStores, openDB, put, setAppState } from "./db.js";
+import { projectLedgerState } from "./ledger.js";
+import {
+  computePeriodKey,
+  evaluateRegistrationStatus,
+} from "./reward-engine.js";
+import { renderBillingTab } from "./ui-billing.js";
+import { renderDecideTab } from "./ui-decide.js";
+import { renderEntryTab } from "./ui-entry.js";
+import { renderSettingsTab } from "./ui-settings.js";
+
+const bootStart = performance.now();
+
+let waitingSw = null;
+let toastTimer = null;
+let activeTab = "entry";
+let pendingPrefill = null;
+
+function $(id) {
+  return document.getElementById(id);
+}
+
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function fmtNum(val) {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return "0";
+  return num.toLocaleString("zh-TW");
+}
+
+function todayIso() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(
+    2,
+    "0"
+  )}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function showToast(msg) {
+  const el = $("toast");
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.remove("hidden");
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add("hidden"), 3200);
+}
+
+function downloadBlob(filename, content, mimeType) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+function indexBy(rows, keyField) {
+  const map = {};
+  for (const row of rows || []) {
+    if (row && row[keyField] !== undefined) {
+      map[row[keyField]] = row;
+    }
+  }
+  return map;
+}
+
+const ctx = {
+  db: null,
+  rawStores: {},
+  banksById: {},
+  cardsById: {},
+  rulesById: {},
+  subAccountsById: {},
+  projectsById: {},
+  appState: {},
+  seedMeta: {},
+  switchPlans: {},
+  ticketBrandOrder: [...TICKET_BRAND_ORDER],
+  cardSeries: {},
+  capGroupLabels: {},
+  knownRegRuleIds: null,
+  merchantCatalog: [],
+  overseasAcquirerMerchants: [...OVERSEAS_ACQUIRER_MERCHANTS],
+  merchantDisambiguation: MERCHANT_DISAMBIGUATION,
+  paymentChannelBankRestrictions: PAYMENT_CHANNEL_BANK_RESTRICTIONS,
+  twCalendarOverrides: DEFAULT_TW_CALENDAR_OVERRIDES,
+  monthlyConditions: {},
+  fxRates: { ...DEFAULT_FX_RATES },
+  ledger: projectLedgerState([], {}),
+  bootMs: 0,
+  isOnline: typeof navigator !== "undefined" ? navigator.onLine : true,
+  hasWaitingSw: false,
+  escapeHtml,
+  fmtNum,
+  todayIso,
+  showToast,
+  downloadBlob,
+
+  /**
+   * Returns 15 mobile payment channels split into dynamic top 4 + remaining 11.
+   * Defaults to LINE Pay / Samsung Pay / 街口支付 / 全支付 when no history exists.
+   */
+  getDynamicMobileChannels() {
+    const freq = {};
+    const lastSeen = {};
+    for (const tx of ctx.ledger.activeTransactions || []) {
+      const ch = tx?.payment_channel;
+      if (!ch || ch === "實體卡") continue;
+      if (!MOBILE_PAYMENT_CHANNELS.includes(ch)) continue;
+      freq[ch] = (freq[ch] || 0) + 1;
+      const stamp = String(tx.created_at || tx.transaction_date || "");
+      if (!lastSeen[ch] || stamp > lastSeen[ch]) lastSeen[ch] = stamp;
+    }
+
+    const defaultRank = new Map(
+      DEFAULT_TOP_MOBILE_CHANNELS.map((c, idx) => [c, idx])
+    );
+    const baseOrderRank = new Map(
+      MOBILE_PAYMENT_CHANNELS.map((c, idx) => [c, idx])
+    );
+
+    const hasUsage = Object.keys(freq).length > 0;
+    const sorted = [...MOBILE_PAYMENT_CHANNELS].sort((a, b) => {
+      if (hasUsage) {
+        const lsA = lastSeen[a] || "";
+        const lsB = lastSeen[b] || "";
+        if (lsA !== lsB) return lsB.localeCompare(lsA);
+        const fDiff = (freq[b] || 0) - (freq[a] || 0);
+        if (fDiff !== 0) return fDiff;
+      }
+      const da = defaultRank.has(a) ? defaultRank.get(a) : 99;
+      const db = defaultRank.has(b) ? defaultRank.get(b) : 99;
+      if (da !== db) return da - db;
+      return (baseOrderRank.get(a) || 99) - (baseOrderRank.get(b) || 99);
+    });
+
+    const rest = sorted.slice(4);
+    return {
+      top3: sorted.slice(0, 3),
+      more12: sorted.slice(3),
+      top4: sorted.slice(0, 4),
+      more11: rest,
+      more10: rest,
+    };
+  },
+
+  detectMerchantDefaults(rawMerchant) {
+    const norm = normalizeMerchantText(rawMerchant).toLowerCase();
+    if (!norm) {
+      return {
+        matched: false,
+        canonical: null,
+        defaultChannelMode: "physical",
+        isOverseasAcquirer: false,
+      };
+    }
+
+    for (const item of ctx.merchantCatalog || []) {
+      if (!item?.canonical) continue;
+      const canNorm = normalizeMerchantText(item.canonical).toLowerCase();
+      const aliasNorms = (item.aliases || []).map((a) =>
+        normalizeMerchantText(a).toLowerCase()
+      );
+      if (canNorm === norm || aliasNorms.includes(norm)) {
+        return {
+          matched: true,
+          canonical: item.canonical,
+          defaultChannelMode: item.default_channel_mode || "physical",
+          isOverseasAcquirer: Boolean(item.is_overseas_acquirer),
+        };
+      }
+    }
+
+    const hitsOverseas = (ctx.overseasAcquirerMerchants || []).some(
+      (m) => normalizeMerchantText(m).toLowerCase() === norm
+    );
+    if (hitsOverseas) {
+      return {
+        matched: true,
+        canonical: rawMerchant.trim(),
+        defaultChannelMode: "online",
+        isOverseasAcquirer: true,
+      };
+    }
+
+    return {
+      matched: false,
+      canonical: null,
+      defaultChannelMode: "physical",
+      isOverseasAcquirer: false,
+    };
+  },
+
+  /**
+   * Binds a custom lightweight width-locked merchant autocomplete dropdown (replaces <datalist>).
+   * Opens only when input has >= 1 character and renders at most 8 matches.
+   */
+  bindMerchantAutocomplete(inputEl, menuEl, { onSelect } = {}) {
+    if (!inputEl || !menuEl) return;
+
+    const catalogMap = new Map();
+    for (const item of ctx.merchantCatalog || []) {
+      if (!item?.canonical) continue;
+      catalogMap.set(item.canonical, {
+        canonical: item.canonical,
+        aliases: Array.isArray(item.aliases) ? item.aliases : [],
+        isOverseas: Boolean(item.is_overseas_acquirer),
+      });
+    }
+    for (const m of ctx.overseasAcquirerMerchants || []) {
+      if (m && !catalogMap.has(m)) {
+        catalogMap.set(m, { canonical: m, aliases: [], isOverseas: true });
+      }
+    }
+    const candidates = Array.from(catalogMap.values());
+
+    const hideMenu = () => {
+      menuEl.classList.add("hidden");
+      menuEl.innerHTML = "";
+    };
+
+    const renderMatches = () => {
+      const raw = inputEl.value.trim();
+      if (raw.length < 1) {
+        hideMenu();
+        return;
+      }
+      const q = normalizeMerchantText(raw).toLowerCase();
+      if (!q) {
+        hideMenu();
+        return;
+      }
+
+      const scored = [];
+      for (const cand of candidates) {
+        const canNorm = normalizeMerchantText(cand.canonical).toLowerCase();
+        let score = 99;
+        let hitAlias = null;
+        if (canNorm === q) score = 0;
+        else if (canNorm.startsWith(q)) score = 1;
+        else if (canNorm.includes(q)) score = 2;
+        else {
+          for (const al of cand.aliases) {
+            const alNorm = normalizeMerchantText(al).toLowerCase();
+            if (alNorm.startsWith(q)) {
+              score = 3;
+              hitAlias = al;
+              break;
+            }
+            if (alNorm.includes(q)) {
+              score = 4;
+              hitAlias = al;
+              break;
+            }
+          }
+        }
+        if (score < 99) {
+          scored.push({ cand, score, hitAlias });
+        }
+      }
+
+      scored.sort((a, b) => {
+        if (a.score !== b.score) return a.score - b.score;
+        return a.cand.canonical.length - b.cand.canonical.length;
+      });
+
+      const top = scored.slice(0, 8);
+      if (top.length === 0) {
+        hideMenu();
+        return;
+      }
+
+      menuEl.innerHTML = top
+        .map(({ cand, hitAlias }) => {
+          const sub = hitAlias
+            ? hitAlias
+            : cand.isOverseas
+            ? "海外收單"
+            : "";
+          return `<button type="button" class="ac-item" data-ac-val="${escapeHtml(
+            cand.canonical
+          )}"><span>${escapeHtml(cand.canonical)}</span>${
+            sub ? `<span class="ac-item-sub">${escapeHtml(sub)}</span>` : ""
+          }</button>`;
+        })
+        .join("");
+      menuEl.classList.remove("hidden");
+
+      menuEl.querySelectorAll("[data-ac-val]").forEach((btn) => {
+        btn.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          const val = btn.getAttribute("data-ac-val") || "";
+          inputEl.value = val;
+          hideMenu();
+          if (typeof onSelect === "function") onSelect(val);
+        });
+      });
+    };
+
+    inputEl.addEventListener("input", renderMatches);
+    inputEl.addEventListener("focus", renderMatches);
+    inputEl.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") hideMenu();
+    });
+    inputEl.addEventListener("blur", () => {
+      setTimeout(hideMenu, 120);
+    });
+  },
+
+  getBankShortName(bankId) {
+    const bank = ctx.banksById[bankId];
+    if (!bank) return "";
+    return (
+      bank.short_name ||
+      String(bank.name || "").replace(/(?:商業)?銀行$/u, "") ||
+      bankId
+    );
+  },
+
+  formatCardWithBank(cardId, nameOverride = null) {
+    const card = ctx.cardsById[cardId] || null;
+    const rawName = nameOverride || card?.name || cardId || "";
+    const shortName = card ? ctx.getBankShortName(card.bank_id) : "";
+    if (!shortName) return rawName;
+    if (rawName.startsWith(`${shortName}｜`)) return rawName;
+    return `${shortName}｜${rawName}`;
+  },
+
+  getCardSeriesForCard(cardId) {
+    if (!cardId || !ctx.cardSeries) return null;
+    for (const [seriesId, series] of Object.entries(ctx.cardSeries)) {
+      if (series && Array.isArray(series.card_ids) && series.card_ids.includes(cardId)) {
+        return { series_id: seriesId, ...series };
+      }
+    }
+    return null;
+  },
+
+  getCardSeriesDisplayName(cardId) {
+    const series = ctx.getCardSeriesForCard(cardId);
+    if (series?.series_name) return series.series_name;
+    return ctx.cardsById[cardId]?.name || cardId || "";
+  },
+
+  getSwitchGroupDisplayName(groupKey, cardsInGroup = []) {
+    const series =
+      groupKey && ctx.cardSeries?.[groupKey]?.series_name
+        ? ctx.cardSeries[groupKey]
+        : cardsInGroup.length > 0
+        ? ctx.getCardSeriesForCard(cardsInGroup[0].card_id)
+        : null;
+    const bankId = series?.bank_id || cardsInGroup[0]?.bank_id || "";
+    const shortName = ctx.getBankShortName(bankId);
+    const rawName =
+      series?.series_name ||
+      (cardsInGroup.length > 0
+        ? cardsInGroup.map((c) => c.name).join(" / ")
+        : groupKey || "");
+    if (!shortName || rawName.startsWith(`${shortName}｜`)) return rawName;
+    return `${shortName}｜${rawName}`;
+  },
+
+  async markKnownRegRuleIds(ruleIds = []) {
+    if (!ctx.db || !Array.isArray(ruleIds) || ruleIds.length === 0) return;
+    const baseIds = Array.isArray(ctx.knownRegRuleIds)
+      ? ctx.knownRegRuleIds
+      : Object.values(ctx.rulesById)
+          .filter((r) => r && r.status !== "inactive" && r.registration?.required)
+          .map((r) => r.rule_id);
+    const merged = Array.from(new Set([...baseIds, ...ruleIds]));
+    await setAppState(ctx.db, "known_reg_rule_ids", merged);
+    await ctx.reloadState();
+    ctx.renderActiveTab();
+  },
+
+  async toggleMonthlyCondition(conditionId, monthKey) {
+    if (!ctx.db || !conditionId || !monthKey) return;
+    const key = `${conditionId}:${monthKey}`;
+    const nextMap = { ...(ctx.appState.monthly_conditions || {}) };
+    nextMap[key] = !Boolean(nextMap[key]);
+    await setAppState(ctx.db, "monthly_conditions", nextMap);
+    await ctx.reloadState();
+    ctx.renderActiveTab();
+  },
+
+  async reloadState() {
+    if (!ctx.db) return;
+    const stores = await loadAllStores(ctx.db);
+    ctx.rawStores = stores;
+    ctx.banksById = indexBy(stores.banks, "bank_id");
+    ctx.cardsById = indexBy(stores.cards, "card_id");
+    ctx.rulesById = indexBy(stores.rules, "rule_id");
+    ctx.subAccountsById = indexBy(stores.sub_accounts, "sub_account_id");
+    ctx.projectsById = indexBy(stores.projects, "project_id");
+
+    const stateMap = {};
+    for (const row of stores.app_state || []) {
+      if (row && row.key) stateMap[row.key] = row.value;
+    }
+    ctx.appState = stateMap;
+    ctx.seedMeta = stateMap.seed_meta || {};
+    ctx.ticketBrandOrder =
+      Array.isArray(ctx.seedMeta.ticket_brand_order) &&
+      ctx.seedMeta.ticket_brand_order.length > 0
+        ? ctx.seedMeta.ticket_brand_order
+        : [...TICKET_BRAND_ORDER];
+    ctx.cardSeries = ctx.seedMeta.card_series || {};
+    ctx.switchPlans = ctx.seedMeta.switch_plans || {};
+    ctx.capGroupLabels = ctx.seedMeta.cap_group_labels || {};
+    ctx.knownRegRuleIds = Array.isArray(stateMap.known_reg_rule_ids)
+      ? stateMap.known_reg_rule_ids
+      : null;
+    ctx.merchantCatalog = Array.isArray(ctx.seedMeta.merchant_catalog)
+      ? ctx.seedMeta.merchant_catalog
+      : [];
+    ctx.overseasAcquirerMerchants = Array.isArray(
+      ctx.seedMeta.overseas_acquirer_merchants
+    )
+      ? ctx.seedMeta.overseas_acquirer_merchants
+      : [...OVERSEAS_ACQUIRER_MERCHANTS];
+    ctx.merchantDisambiguation =
+      ctx.seedMeta.merchant_disambiguation || MERCHANT_DISAMBIGUATION;
+    ctx.paymentChannelBankRestrictions =
+      ctx.seedMeta.payment_channel_bank_restrictions ||
+      PAYMENT_CHANNEL_BANK_RESTRICTIONS;
+    ctx.twCalendarOverrides = {
+      ...DEFAULT_TW_CALENDAR_OVERRIDES,
+      ...(ctx.seedMeta.tw_calendar_overrides || {}),
+      ...(stateMap.tw_calendar_overrides || {}),
+    };
+    ctx.monthlyConditions = stateMap.monthly_conditions || {};
+    ctx.fxRates = {
+      ...DEFAULT_FX_RATES,
+      ...(stateMap.custom_fx_rates || {}),
+      TWD: 1,
+    };
+    ctx.ledger = projectLedgerState(stores.transactions || [], ctx.subAccountsById);
+  },
+
+  renderActiveTab() {
+    const panel = $(`tab-${activeTab}`);
+    if (!panel) return;
+    if (activeTab === "entry") renderEntryTab(panel, ctx);
+    else if (activeTab === "decide") renderDecideTab(panel, ctx);
+    else if (activeTab === "billing") renderBillingTab(panel, ctx);
+    else if (activeTab === "settings") renderSettingsTab(panel, ctx);
+  },
+
+  switchTab(tabName) {
+    activeTab = tabName;
+    document.querySelectorAll(".nav-btn[data-tab]").forEach((btn) => {
+      btn.classList.toggle("active", btn.getAttribute("data-tab") === tabName);
+    });
+    document.querySelectorAll(".tab-panel").forEach((panel) => {
+      panel.classList.toggle("active", panel.id === `tab-${tabName}`);
+    });
+    ctx.renderActiveTab();
+  },
+
+  prefillEntry(payload) {
+    pendingPrefill = payload;
+    ctx.switchTab("entry");
+  },
+
+  consumePrefill() {
+    const p = pendingPrefill;
+    pendingPrefill = null;
+    return p;
+  },
+
+  async toggleRuleRegistration({ rule, card, txDate = todayIso() }) {
+    if (!ctx.db || !rule || !card) return;
+    const bank = ctx.banksById[card.bank_id] || null;
+    const periodKey = computePeriodKey(
+      rule.registration?.cycle || "calendar_month",
+      txDate,
+      card,
+      bank,
+      {
+        effectiveFrom: rule.effective_from,
+        effectiveUntil: rule.effective_until,
+      }
+    );
+    const existing = (ctx.rawStores.rule_registrations || []).find(
+      (r) =>
+        r &&
+        r.rule_id === rule.rule_id &&
+        r.card_id === card.card_id &&
+        r.period_key === periodKey &&
+        r.status === "registered"
+    );
+
+    if (existing) {
+      await deleteById(ctx.db, "rule_registrations", existing.reg_id);
+      if (Array.isArray(ctx.knownRegRuleIds) && !ctx.knownRegRuleIds.includes(rule.rule_id)) {
+        await setAppState(ctx.db, "known_reg_rule_ids", [...ctx.knownRegRuleIds, rule.rule_id]);
+      }
+      await ctx.reloadState();
+      ctx.renderActiveTab();
+      showToast(`已取消「${card.name}｜${rule.plan_name}」當期登錄`);
+      return;
+    }
+
+    const status = evaluateRegistrationStatus(
+      rule,
+      card,
+      txDate,
+      ctx.rawStores.rule_registrations || [],
+      { bank, cardsById: ctx.cardsById }
+    );
+    if (status.occupiedByOtherCard || status.limitReached) {
+      showToast(status.warning || "無法登錄：名額已滿或已由他卡佔用");
+      return;
+    }
+
+    const regId = `${rule.rule_id}__${card.card_id}__${periodKey}`;
+    await put(ctx.db, "rule_registrations", {
+      reg_id: regId,
+      rule_id: rule.rule_id,
+      card_id: card.card_id,
+      bank_id: card.bank_id,
+      period_key: periodKey,
+      year: Number(String(txDate).slice(0, 4)),
+      status: "registered",
+      updated_at: new Date().toISOString(),
+    });
+    if (Array.isArray(ctx.knownRegRuleIds) && !ctx.knownRegRuleIds.includes(rule.rule_id)) {
+      await setAppState(ctx.db, "known_reg_rule_ids", [...ctx.knownRegRuleIds, rule.rule_id]);
+    }
+    await ctx.reloadState();
+    ctx.renderActiveTab();
+    showToast(`已標記「${card.name}｜${rule.plan_name}」當期登錄`);
+  },
+
+  openModal({ title, bodyHtml, actions = [], onMount = null }) {
+    const backdrop = $("modal-backdrop");
+    const titleEl = $("modal-title");
+    const bodyEl = $("modal-body");
+    const actionsEl = $("modal-actions");
+    if (!backdrop || !titleEl || !bodyEl || !actionsEl) return;
+
+    titleEl.textContent = title || "";
+    bodyEl.innerHTML = bodyHtml || "";
+    actionsEl.innerHTML = "";
+
+    actions.forEach((act) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = act.className || "btn";
+      btn.textContent = act.label || "確定";
+      btn.addEventListener("click", () => {
+        if (typeof act.onClick === "function") act.onClick();
+      });
+      actionsEl.appendChild(btn);
+    });
+
+    backdrop.classList.remove("hidden");
+    if (typeof onMount === "function") {
+      onMount(bodyEl);
+    }
+  },
+
+  closeModal() {
+    $("modal-backdrop")?.classList.add("hidden");
+  },
+};
+
+function setupShellListeners() {
+  document.querySelectorAll(".nav-btn[data-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      ctx.switchTab(btn.getAttribute("data-tab"));
+    });
+  });
+
+  $("modal-close")?.addEventListener("click", () => ctx.closeModal());
+  $("modal-backdrop")?.addEventListener("click", (e) => {
+    if (e.target === $("modal-backdrop")) ctx.closeModal();
+  });
+
+  $("btn-sw-reload")?.addEventListener("click", () => {
+    if (waitingSw) {
+      waitingSw.postMessage({ type: "SKIP_WAITING" });
+    }
+  });
+}
+
+async function registerServiceWorker() {
+  if (!("serviceWorker" in navigator)) return;
+  try {
+    const reg = await navigator.serviceWorker.register("./sw.js", { scope: "./" });
+    if (reg.waiting) {
+      waitingSw = reg.waiting;
+      ctx.hasWaitingSw = true;
+      $("sw-update-banner")?.classList.remove("hidden");
+    }
+    reg.addEventListener("updatefound", () => {
+      const installing = reg.installing;
+      if (!installing) return;
+      installing.addEventListener("statechange", () => {
+        if (installing.state === "installed" && navigator.serviceWorker.controller) {
+          waitingSw = reg.waiting || installing;
+          ctx.hasWaitingSw = true;
+          $("sw-update-banner")?.classList.remove("hidden");
+        }
+      });
+    });
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      window.location.reload();
+    });
+  } catch (err) {
+    console.warn("SW registration skipped:", err);
+  }
+}
+
+async function init() {
+  setupShellListeners();
+  window.addEventListener("online", () => {
+    ctx.isOnline = true;
+    if (activeTab === "settings") ctx.renderActiveTab();
+  });
+  window.addEventListener("offline", () => {
+    ctx.isOnline = false;
+    if (activeTab === "settings") ctx.renderActiveTab();
+  });
+
+  try {
+    ctx.db = await openDB({
+      onVersionChange: () => {
+        ctx.db = null;
+        showToast("偵測到資料庫版本已升級，請重新整理頁面。");
+      },
+    });
+    await ctx.reloadState();
+    ctx.bootMs = Math.round(performance.now() - bootStart);
+    ctx.renderActiveTab();
+  } catch (err) {
+    ctx.bootMs = Math.round(performance.now() - bootStart);
+    showToast(`資料庫開啟失敗：${err.message}`);
+  }
+
+  window.__moneyblue = {
+    appVersion: APP_VERSION,
+    getBootMs: () => ctx.bootMs,
+  };
+
+  registerServiceWorker();
+}
+
+init();

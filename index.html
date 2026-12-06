@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0284C7" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <title>Moneyblue</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+  <style>
+    /* Critical light shell CSS (Bluecoins white/sky-blue) to prevent dark flash before stylesheet loads */
+    html, body { background: #F4F8FB; color: #0F172A; margin: 0; padding: 0; }
+  </style>
+  <link rel="stylesheet" href="./css/app.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot" aria-hidden="true"></span>
+      <span>Moneyblue</span>
+    </div>
+  </header>
+
+  <div id="sw-update-banner" class="update-banner hidden">
+    <span>偵測到新版本 App Shell，可立即套用更新。</span>
+    <button type="button" class="btn btn-primary btn-sm" id="btn-sw-reload">重新載入</button>
+  </div>
+
+  <main class="main-container">
+    <!-- Tab 1: 記帳（預設首頁） -->
+    <section id="tab-entry" class="tab-panel active" aria-label="記帳"></section>
+
+    <!-- Tab 2: 查卡回饋 -->
+    <section id="tab-decide" class="tab-panel" aria-label="查卡回饋"></section>
+
+    <!-- Tab 3: 帳單明細 -->
+    <section id="tab-billing" class="tab-panel" aria-label="帳單明細"></section>
+
+    <!-- Tab 4: 設定 -->
+    <section id="tab-settings" class="tab-panel" aria-label="設定"></section>
+  </main>
+
+  <nav class="bottom-nav" aria-label="主導覽">
+    <button type="button" class="nav-btn active" data-tab="entry">
+      <span class="nav-icon" aria-hidden="true">⚡</span>
+      <span>記帳</span>
+    </button>
+    <button type="button" class="nav-btn" data-tab="decide">
+      <span class="nav-icon" aria-hidden="true">🧭</span>
+      <span>查卡回饋</span>
+    </button>
+    <button type="button" class="nav-btn" data-tab="billing">
+      <span class="nav-icon" aria-hidden="true">📊</span>
+      <span>帳單明細</span>
+    </button>
+    <button type="button" class="nav-btn" data-tab="settings">
+      <span class="nav-icon" aria-hidden="true">⚙️</span>
+      <span>設定</span>
+    </button>
+  </nav>
+
+  <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div id="modal-box" class="modal-box">
+      <div class="modal-header">
+        <h3 id="modal-title" class="modal-title"></h3>
+        <button type="button" class="btn-icon" id="modal-close" aria-label="關閉">✕</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+      <div id="modal-actions" class="modal-actions"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
