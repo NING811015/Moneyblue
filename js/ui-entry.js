@@ -1,5 +1,6 @@
 import {
   CURRENCIES,
+  DEFAULT_TX_CATEGORIES,
   formatCurrencyAmount,
   getCurrencyLabel,
   getCurrencySymbol,
@@ -24,15 +25,28 @@ import {
 } from "./billing.js";
 import { calculateRuleReward } from "./reward-engine.js";
 
-function getTxCategoriesMap(ctx) {
-  const raw = ctx?.seedMeta?.tx_categories;
-  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-    const entries = Object.entries(raw).filter(
+function isValidTxCatMap(raw) {
+  return (
+    raw &&
+    typeof raw === "object" &&
+    !Array.isArray(raw) &&
+    Object.entries(raw).some(
       ([major, subs]) => major && Array.isArray(subs) && subs.length > 0
-    );
-    if (entries.length > 0) return Object.fromEntries(entries);
-  }
-  return { 其他: ["其他"] };
+    )
+  );
+}
+
+function getTxCategoriesMap(ctx) {
+  const source = isValidTxCatMap(ctx?.txCategories)
+    ? ctx.txCategories
+    : isValidTxCatMap(ctx?.seedMeta?.tx_categories)
+    ? ctx.seedMeta.tx_categories
+    : DEFAULT_TX_CATEGORIES;
+  return Object.fromEntries(
+    Object.entries(source).filter(
+      ([major, subs]) => major && Array.isArray(subs) && subs.length > 0
+    )
+  );
 }
 
 function getCategoryPickerOptions(ctx) {
@@ -1595,14 +1609,6 @@ export function renderEntryTab(container, ctx) {
       ? getInstallmentWarnings(ctx, selectedCard, numericAmt)
       : [];
 
-  const activeTxs = [...ctx.ledger.activeTransactions]
-    .sort((a, b) =>
-      String(b.created_at || b.transaction_date).localeCompare(
-        String(a.created_at || a.transaction_date)
-      )
-    )
-    .slice(0, 20);
-
   const selectedOption =
     entryState.instrumentType === "card"
       ? orderedInstruments.find(
@@ -1996,14 +2002,6 @@ export function renderEntryTab(container, ctx) {
           : ""
       }
     </div>
-
-    <div class="card">
-      <div class="card-header">
-        <h2 class="card-title">近期消費明細</h2>
-        <span class="pill">${ctx.ledger.activeTransactions.length} 筆有效</span>
-      </div>
-      ${renderGroupedTxListHtml(ctx, activeTxs, { actionAttr: "data-tx-action" })}
-    </div>
   `;
 
   // Wire listeners
@@ -2253,12 +2251,4 @@ export function renderEntryTab(container, ctx) {
   container
     .querySelector("#btn-submit-entry")
     ?.addEventListener("click", () => submitEntry(ctx));
-
-  const txMap = new Map(activeTxs.map((t) => [t.tx_id, t]));
-  container.querySelectorAll("[data-tx-action]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const tx = txMap.get(btn.getAttribute("data-tx-action"));
-      if (tx) openTxActionModal(ctx, tx);
-    });
-  });
 }

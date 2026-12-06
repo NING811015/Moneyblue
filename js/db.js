@@ -1,4 +1,4 @@
-import { APP_VERSION } from "./constants.js";
+import { APP_VERSION, DEFAULT_TX_CATEGORIES } from "./constants.js";
 import {
   DB_NAME,
   DB_VERSION,
@@ -8,6 +8,22 @@ import {
   migrateLegacyBackupPayload,
   validateBackupPayload,
 } from "./schema.js";
+
+function normalizeSeedMetaForSave(metaObj) {
+  const base = metaObj && typeof metaObj === "object" ? { ...metaObj } : {};
+  const tc = base.tx_categories;
+  const isValidMap =
+    tc &&
+    typeof tc === "object" &&
+    !Array.isArray(tc) &&
+    Object.entries(tc).some(
+      ([major, subs]) => major && Array.isArray(subs) && subs.length > 0
+    );
+  if (!isValidMap) {
+    base.tx_categories = structuredClone(DEFAULT_TX_CATEGORIES);
+  }
+  return base;
+}
 
 /**
  * Opens the IndexedDB database and runs schema migrations when needed.
@@ -220,7 +236,7 @@ export async function importMigratedSeed(
   appState.put({ key: "last_seed_import_at", value: migrationReport.migrated_at });
   appState.put({ key: "last_migration_report", value: migrationReport });
   if (effective.meta) {
-    appState.put({ key: "seed_meta", value: effective.meta });
+    appState.put({ key: "seed_meta", value: normalizeSeedMetaForSave(effective.meta) });
   }
   if (isInitialImport) {
     const regRuleIds = Object.values(effective.rules || {})
@@ -252,7 +268,10 @@ export async function applyValidatedPatch(db, merged) {
   }
 
   if (merged?.meta) {
-    tx.objectStore("app_state").put({ key: "seed_meta", value: merged.meta });
+    tx.objectStore("app_state").put({
+      key: "seed_meta",
+      value: normalizeSeedMetaForSave(merged.meta),
+    });
   }
 
   await txDone(tx);

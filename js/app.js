@@ -2,6 +2,7 @@ import {
   APP_VERSION,
   DEFAULT_FX_RATES,
   DEFAULT_TOP_MOBILE_CHANNELS,
+  DEFAULT_TX_CATEGORIES,
   DEFAULT_TW_CALENDAR_OVERRIDES,
   MERCHANT_DISAMBIGUATION,
   MOBILE_PAYMENT_CHANNELS,
@@ -137,6 +138,7 @@ const ctx = {
   projectsById: {},
   appState: {},
   seedMeta: {},
+  txCategories: structuredClone(DEFAULT_TX_CATEGORIES),
   switchPlans: {},
   ticketBrandOrder: [...TICKET_BRAND_ORDER],
   cardSeries: {},
@@ -462,6 +464,17 @@ const ctx = {
     }
     ctx.appState = stateMap;
     ctx.seedMeta = stateMap.seed_meta || {};
+    const rawTxCategories = ctx.seedMeta.tx_categories;
+    const hasValidTxCategories =
+      rawTxCategories &&
+      typeof rawTxCategories === "object" &&
+      !Array.isArray(rawTxCategories) &&
+      Object.entries(rawTxCategories).some(
+        ([major, subs]) => major && Array.isArray(subs) && subs.length > 0
+      );
+    ctx.txCategories = hasValidTxCategories
+      ? rawTxCategories
+      : structuredClone(DEFAULT_TX_CATEGORIES);
     ctx.ticketBrandOrder =
       Array.isArray(ctx.seedMeta.ticket_brand_order) &&
       ctx.seedMeta.ticket_brand_order.length > 0

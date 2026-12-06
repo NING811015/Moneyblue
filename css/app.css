@@ -205,6 +205,10 @@ html.scroll-locked {
   display: block;
 }
 
+#tab-entry {
+  padding-bottom: 36px;
+}
+
 .card {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -733,8 +737,6 @@ html.scroll-locked {
   flex-wrap: wrap;
   gap: 5px;
   margin-top: 6px;
-  padding-top: 6px;
-  border-top: 1px dashed var(--border);
 }
 
 /* Callouts & Alerts */

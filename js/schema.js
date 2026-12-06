@@ -4,6 +4,7 @@
  */
 import {
   CHANNEL_TAGS,
+  DEFAULT_TX_CATEGORIES,
   DEFAULT_TW_CALENDAR_OVERRIDES,
   MERCHANT_DISAMBIGUATION,
   OVERSEAS_ACQUIRER_MERCHANTS,
@@ -45,6 +46,15 @@ export const DEFAULT_TICKET_LIMITS = Object.freeze({
   max_topup_per_tx_special: 3000,
   max_topup_per_day: 3000,
 });
+
+function isValidTxCategoriesMap(val) {
+  return (
+    isPlainRecordMap(val) &&
+    Object.entries(val).some(
+      ([major, subs]) => major && Array.isArray(subs) && subs.length > 0
+    )
+  );
+}
 
 /**
  * Canonical Append-Only ledger transaction field list (SPEC 2.2 & Schema 4.1).
@@ -490,9 +500,9 @@ export function migrateSeedV2A(rawSeed) {
     channel_tags: Array.isArray(rawMeta.channel_tags)
       ? [...rawMeta.channel_tags]
       : [...CHANNEL_TAGS],
-    tx_categories: Array.isArray(rawMeta.tx_categories)
-      ? [...rawMeta.tx_categories]
-      : [],
+    tx_categories: isValidTxCategoriesMap(rawMeta.tx_categories)
+      ? structuredClone(rawMeta.tx_categories)
+      : structuredClone(DEFAULT_TX_CATEGORIES),
     payment_channels: Array.isArray(rawMeta.payment_channels)
       ? [...rawMeta.payment_channels]
       : [...PAYMENT_CHANNELS],
@@ -1188,6 +1198,11 @@ export function mergeSeedPreservingCustom(existingData = {}, incomingSeed = {}) 
   const mergedMeta = {
     ...existingMeta,
     ...nextMeta,
+    tx_categories: isValidTxCategoriesMap(nextMeta.tx_categories)
+      ? structuredClone(nextMeta.tx_categories)
+      : isValidTxCategoriesMap(existingMeta.tx_categories)
+      ? structuredClone(existingMeta.tx_categories)
+      : structuredClone(DEFAULT_TX_CATEGORIES),
   };
 
   return {

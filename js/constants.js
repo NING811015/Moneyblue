@@ -1,7 +1,34 @@
 /**
  * Domain constants & standard region mappings for Moneyblue PWA (Phase 2B-3.6, Schema 4.1).
  */
-export const APP_VERSION = "2B-3.10.0";
+export const APP_VERSION = "2B-3.10.1";
+
+/**
+ * Default transaction category tree matching seed.json `meta.tx_categories` (6 majors, 36 subs).
+ */
+export const DEFAULT_TX_CATEGORIES = Object.freeze({
+  其他: Object.freeze(["先墊", "其他"]),
+  娛樂: Object.freeze(["娛樂", "賭博", "電影"]),
+  旅遊: Object.freeze(["交通", "住宿", "團費", "話費", "門票"]),
+  日常: Object.freeze([
+    "保險",
+    "保養品",
+    "健身房",
+    "剪毛",
+    "化妝品",
+    "學費",
+    "捐款",
+    "禮物",
+    "給家裡",
+    "衣物",
+    "隱眼",
+    "電話費",
+    "食物",
+    "飲料",
+  ]),
+  車: Object.freeze(["保養", "停車費", "汽油", "稅金", "維修", "車險"]),
+  醫療: Object.freeze(["健檢", "按摩", "掛號", "治療", "藥品", "醫美"]),
+});
 
 /**
  * Allowed record provenance tags for Scheme C maintenance & seed re-import protection (D-28).
