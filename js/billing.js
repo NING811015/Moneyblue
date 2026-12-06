@@ -231,16 +231,52 @@ export function createInstallmentPlan({
 }
 
 /**
- * Computes remaining unpaid principal across active installment plans (D-10).
+ * Resolves effective installment event status:
+ * - "cancelled": voided/refunded installment event
+ * - "paid": legacy status === "paid", OR "scheduled" with due_date <= asOfDate
+ *   (when due_date is null, falls back to last calendar day of cycle_key month)
+ * - "scheduled": unpaid remaining period (D-33)
  */
-export function computeRemainingInstallmentPrincipal(plans = [], events = []) {
+export function resolveInstallmentEventStatus(ev, asOfDate = null) {
+  if (!ev || ev.status === "cancelled") return "cancelled";
+  if (ev.status === "paid") return "paid";
+  if (ev.status === "scheduled" && asOfDate) {
+    let cutoffDate = ev.due_date || null;
+    if (!cutoffDate && ev.cycle_key) {
+      const m = /^(\d{4})-(\d{2})$/.exec(String(ev.cycle_key));
+      if (m) {
+        const y = Number(m[1]);
+        const mo = Number(m[2]);
+        cutoffDate = formatIsoDate(y, mo, daysInMonth(y, mo));
+      }
+    }
+    if (cutoffDate && String(cutoffDate) <= String(asOfDate)) {
+      return "paid";
+    }
+  }
+  return "scheduled";
+}
+
+export function isInstallmentEventSettled(ev, asOfDate = null) {
+  return resolveInstallmentEventStatus(ev, asOfDate) === "paid";
+}
+
+/**
+ * Computes remaining unpaid principal across active installment plans (D-10, D-33).
+ */
+export function computeRemainingInstallmentPrincipal(
+  plans = [],
+  events = [],
+  opts = null
+) {
+  const asOfDate = typeof opts === "string" ? opts : opts?.asOfDate ?? null;
   const activePlanIds = new Set(
     plans.filter((p) => p && p.status === "active").map((p) => p.plan_id)
   );
   let remaining = 0;
   for (const ev of events) {
     if (!ev || !activePlanIds.has(ev.plan_id)) continue;
-    if (ev.status === "scheduled") {
+    if (resolveInstallmentEventStatus(ev, asOfDate) === "scheduled") {
       remaining += Number(ev.principal_amount || 0);
     }
   }
@@ -315,6 +351,7 @@ export function computeBankCreditUsage({
   installmentPlans = [],
   installmentEvents = [],
   fxRates = DEFAULT_FX_RATES,
+  asOfDate = null,
 }) {
   const bankCardIds = new Set(
     Object.values(cards)
@@ -349,7 +386,8 @@ export function computeBankCreditUsage({
   );
   const remainingInstallmentPrincipal = computeRemainingInstallmentPrincipal(
     bankPlans,
-    installmentEvents
+    installmentEvents,
+    { asOfDate }
   );
 
   const clampedCardSpendTwd = Math.max(0, Math.round(cardSpendTwd));

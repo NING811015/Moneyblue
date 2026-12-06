@@ -311,9 +311,9 @@ function resolveMergedSeriesCardLabel(ctx, cards) {
 
 function formatClosedDateText(closedDate) {
   if (!closedDate) return "已停卡";
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(closedDate));
+  const m = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/.exec(String(closedDate));
   if (m) {
-    return `${m[1]}/${Number(m[2])}/${Number(m[3])}停卡`;
+    return `${m[1]}/${m[2].padStart(2, "0")}/${m[3].padStart(2, "0")}停卡`;
   }
   return `${closedDate}停卡`;
 }
@@ -2256,7 +2256,7 @@ export function renderSettingsTab(container, ctx) {
         </div>
         <div class="form-row-2">
           <div class="field">
-            <label for="new-proj-name">新增旅遊專案</label>
+            <label for="new-proj-name">新增專案</label>
             <input id="new-proj-name" name="new_proj_name" type="text" class="input input-sm" placeholder="例：2030復活島" />
           </div>
           <div class="field">
@@ -2285,8 +2285,7 @@ export function renderSettingsTab(container, ctx) {
           .join("")}
 
         <div class="section-title" style="border-top:1px solid var(--border);padding-top:8px;">
-          <span>外幣參考匯率（試算用）</span>
-          <button type="button" class="btn btn-xs" id="btn-reset-fx">還原預設</button>
+          <span>外幣匯率</span>
         </div>
         <div class="fx-grid-3">
           ${CURRENCIES.filter((c) => c !== "TWD")
@@ -2302,7 +2301,7 @@ export function renderSettingsTab(container, ctx) {
             .join("")}
         </div>
         <div class="btn-row-right" style="margin-top:8px;">
-          <button type="button" class="btn btn-primary btn-xs" id="btn-save-fx">儲存參考匯率</button>
+          <button type="button" class="btn btn-primary btn-xs" id="btn-save-fx">儲存匯率</button>
         </div>
         `)}
       </div>
@@ -2824,14 +2823,7 @@ export function renderSettingsTab(container, ctx) {
     }
     await setAppState(ctx.db, "custom_fx_rates", custom);
     await ctx.reloadState();
-    ctx.showToast("已儲存參考匯率");
-  });
-
-  container.querySelector("#btn-reset-fx")?.addEventListener("click", async () => {
-    await setAppState(ctx.db, "custom_fx_rates", null);
-    await ctx.reloadState();
-    ctx.renderActiveTab();
-    ctx.showToast("已還原預設參考匯率");
+    ctx.showToast("已儲存匯率");
   });
 
   // ④ E-Ticket Management (sole entry for enabling & initial balance)

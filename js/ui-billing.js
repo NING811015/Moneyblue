@@ -3,6 +3,7 @@ import {
   computeBankCreditUsage,
   computeRemainingInstallmentPrincipal,
   formatPeriodRangeLabel,
+  resolveInstallmentEventStatus,
   summarizeAutopayGroups,
 } from "./billing.js";
 import {
@@ -10,7 +11,7 @@ import {
   formatCurrencyAmount,
   sortTicketsByBrandAndName,
 } from "./constants.js";
-import { put, updateInstallmentRecords } from "./db.js";
+import { put } from "./db.js";
 import {
   buildBalanceAdjustmentBatch,
   commitLedgerBatch,
@@ -134,31 +135,6 @@ function openBalanceAdjustModal(ctx, ticket) {
       },
     ],
   });
-}
-
-async function handleMarkInstallmentPaid(ctx, planId, eventId) {
-  const plan = ctx.rawStores.installment_plans.find((p) => p.plan_id === planId);
-  const planEvents = ctx.rawStores.installment_events.filter(
-    (e) => e.plan_id === planId
-  );
-  const target = planEvents.find((e) => e.event_id === eventId);
-  if (!plan || !target || target.status !== "scheduled") return;
-
-  const updatedEvent = { ...target, status: "paid" };
-  const remainingScheduled = planEvents.filter(
-    (e) => e.event_id !== eventId && e.status === "scheduled"
-  );
-  const updatedPlan =
-    remainingScheduled.length === 0 ? { ...plan, status: "paid_off" } : plan;
-
-  await updateInstallmentRecords(ctx.db, updatedPlan, [updatedEvent]);
-  await ctx.reloadState();
-  ctx.renderActiveTab();
-  ctx.showToast(
-    remainingScheduled.length === 0
-      ? "該分期計畫已全數繳清"
-      : `已標記第 ${target.period_index || ""} 期繳清`
-  );
 }
 
 function buildTicketAutoTopupCaps(ctx, ticket, anchorDate) {
@@ -565,9 +541,17 @@ export function renderBillingTab(container, ctx) {
 
   const cardSummaries = buildCardRewardSummaries(ctx, selectedCycle);
 
-  const activePlans = ctx.rawStores.installment_plans.filter(
-    (p) => p && p.status === "active"
-  );
+  const activePlans = ctx.rawStores.installment_plans.filter((p) => {
+    if (!p || p.status !== "active") return false;
+    const planEvents = ctx.rawStores.installment_events.filter(
+      (e) => e.plan_id === p.plan_id
+    );
+    return (
+      computeRemainingInstallmentPrincipal([p], planEvents, {
+        asOfDate: today,
+      }) > 0
+    );
+  });
 
   const creditBanks = Object.values(ctx.banksById).filter((b) =>
     Object.values(ctx.cardsById).some(
@@ -587,13 +571,11 @@ export function renderBillingTab(container, ctx) {
         installmentPlans: ctx.rawStores.installment_plans,
         installmentEvents: ctx.rawStores.installment_events,
         fxRates: ctx.fxRates,
+        asOfDate: today,
       })
     )
     .sort((a, b) => (b.credit_limit ?? -1) - (a.credit_limit ?? -1));
 
-  const txByIdMap = new Map(
-    (ctx.ledger.activeTransactions || []).map((t) => [t.tx_id, t])
-  );
   const isAccOpen = (key) =>
     billingState.openAccordions.has(key) ? "open" : "";
   const cycleBtnLabel =
@@ -736,56 +718,51 @@ export function renderBillingTab(container, ctx) {
                         <div class="autopay-badges-right">${currencyBadges}</div>
                       </summary>
                       <div style="margin-top:6px;border-top:1px solid var(--border);padding-top:4px;">
-                        ${grp.items
-                          .map((item) => {
-                            const cName = ctx.cardsById[item.card_id]
-                              ? ctx.formatCardWithBank(item.card_id)
-                              : item.card_id;
-                            const origTx = item.tx_id
-                              ? txByIdMap.get(item.tx_id)
-                              : null;
-                            const pureDate = origTx?.transaction_date || "";
-                            return `
-                              <div class="list-row" style="padding:4px 0;">
-                                <div style="min-width:0;">
-                                  <div>
-                                    <span style="font-weight:600;">${ctx.escapeHtml(
-                                      cName
-                                    )}</span>
-                                    ${
-                                      item.source === "installment_event"
-                                        ? '<span class="pill pill-accent">分期</span>'
-                                        : ""
-                                    }
-                                    ${
-                                      item.transaction_kind === "refund"
-                                        ? '<span class="pill pill-ok">刷退</span>'
-                                        : ""
-                                    }
-                                    ${
-                                      item.card_holder_type === "supplementary"
-                                        ? '<span class="pill pill-accent">附卡</span>'
-                                        : ""
-                                    }
-                                  </div>
-                                  ${
-                                    pureDate
-                                      ? `<div class="muted">${ctx.escapeHtml(
-                                          pureDate
-                                        )}</div>`
-                                      : ""
-                                  }
-                                </div>
-                                <strong style="flex-shrink:0;${
-                                  item.transaction_kind === "refund"
-                                    ? "color:var(--ok);"
-                                    : ""
-                                }">${ctx.escapeHtml(
-                              formatCurrencyAmount(item.amount, item.currency)
-                            )}</strong>
-                              </div>`;
-                          })
-                          .join("")}
+                        ${(() => {
+                          const aggMap = new Map();
+                          for (const item of grp.items) {
+                            const cur = item.currency || "TWD";
+                            const key = `${item.card_id}::${cur}`;
+                            if (!aggMap.has(key)) {
+                              const cName = ctx.cardsById[item.card_id]
+                                ? ctx.formatCardWithBank(item.card_id)
+                                : item.card_id;
+                              aggMap.set(key, {
+                                cardId: item.card_id,
+                                cardName: cName,
+                                currency: cur,
+                                amount: 0,
+                              });
+                            }
+                            aggMap.get(key).amount += Number(item.amount || 0);
+                          }
+                          const cardRows = Array.from(aggMap.values()).sort((a, b) => {
+                            const cmp = String(a.cardName).localeCompare(
+                              String(b.cardName),
+                              "zh-Hant"
+                            );
+                            if (cmp !== 0) return cmp;
+                            if (a.currency === "TWD" && b.currency !== "TWD") return -1;
+                            if (b.currency === "TWD" && a.currency !== "TWD") return 1;
+                            return String(a.currency).localeCompare(String(b.currency));
+                          });
+                          return cardRows
+                            .map((row) => {
+                              const roundedAmt = Math.round(row.amount * 100) / 100;
+                              return `
+                                <div class="list-row" style="padding:4px 0;">
+                                  <span style="font-weight:600;min-width:0;">${ctx.escapeHtml(
+                                    row.cardName
+                                  )}</span>
+                                  <strong style="flex-shrink:0;${
+                                    roundedAmt < 0 ? "color:var(--ok);" : ""
+                                  }">${ctx.escapeHtml(
+                                formatCurrencyAmount(roundedAmt, row.currency)
+                              )}</strong>
+                                </div>`;
+                            })
+                            .join("");
+                        })()}
                       </div>
                     </details>`;
                 })
@@ -806,10 +783,6 @@ export function renderBillingTab(container, ctx) {
             : cardSummaries
                 .map((cs) => {
                   const isOpen = Boolean(billingState.expandedCardKeys[cs.unitKey]);
-                  const mainCap = cs.caps[0] || null;
-                  const capShortText = mainCap
-                    ? `主上限 ${mainCap.pct}%`
-                    : "無上限";
                   return `
                     <div>
                       <div class="card-summary-row" data-toggle-card-summary="${ctx.escapeHtml(
@@ -828,7 +801,7 @@ export function renderBillingTab(container, ctx) {
                         <span class="muted" style="font-size:12px;flex-shrink:0;">
                           本期刷 ${ctx.escapeHtml(
                             formatCurrencyAmount(cs.periodSpendTwd, "TWD")
-                          )} · ${ctx.escapeHtml(capShortText)} ${isOpen ? "▴" : "▾"}
+                          )} ${isOpen ? "▴" : "▾"}
                         </span>
                       </div>
                       ${
@@ -902,7 +875,9 @@ export function renderBillingTab(container, ctx) {
                   const planEvents = ctx.rawStores.installment_events
                     .filter((e) => e.plan_id === plan.plan_id)
                     .sort((a, b) => (a.period_index || 999) - (b.period_index || 999));
-                  const rem = computeRemainingInstallmentPrincipal([plan], planEvents);
+                  const rem = computeRemainingInstallmentPrincipal([plan], planEvents, {
+                    asOfDate: today,
+                  });
                   const cName = ctx.cardsById[plan.card_id]
                     ? ctx.formatCardWithBank(plan.card_id)
                     : plan.card_id;
@@ -915,25 +890,30 @@ export function renderBillingTab(container, ctx) {
                         )}</span>
                       </div>
                       ${planEvents
-                        .map(
-                          (ev) => `
+                        .map((ev) => {
+                          const effStatus = resolveInstallmentEventStatus(
+                            ev,
+                            today
+                          );
+                          const dueHint = ev.due_date
+                            ? ` ${ev.due_date.slice(5).replace("-", "/")}`
+                            : "";
+                          const statusBadge =
+                            effStatus === "paid"
+                              ? '<span class="pill pill-ok">已結清</span>'
+                              : effStatus === "cancelled"
+                              ? '<span class="pill">已取消</span>'
+                              : `<span class="pill">待繳${ctx.escapeHtml(
+                                  dueHint
+                                )}</span>`;
+                          return `
                         <div class="list-row" style="padding:4px 0;">
                           <span class="muted">第 ${ev.period_index ?? "-"} 期（${ctx.escapeHtml(
                             ev.cycle_key
                           )}）· NT$${ctx.fmtNum(ev.principal_amount)}</span>
-                          ${
-                            ev.status === "scheduled"
-                              ? `<button type="button" class="btn btn-xs" data-pay-plan="${ctx.escapeHtml(
-                                  plan.plan_id
-                                )}" data-pay-ev="${ctx.escapeHtml(
-                                  ev.event_id
-                                )}">標記已繳</button>`
-                              : `<span class="pill ${
-                                  ev.status === "paid" ? "pill-ok" : ""
-                                }">${ev.status === "paid" ? "已繳" : "已取消"}</span>`
-                          }
-                        </div>`
-                        )
+                          ${statusBadge}
+                        </div>`;
+                        })
                         .join("")}
                     </div>`;
                 })
@@ -1114,16 +1094,6 @@ export function renderBillingTab(container, ctx) {
         e.preventDefault();
         toggle();
       }
-    });
-  });
-
-  container.querySelectorAll("[data-pay-ev]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      handleMarkInstallmentPaid(
-        ctx,
-        btn.getAttribute("data-pay-plan"),
-        btn.getAttribute("data-pay-ev")
-      );
     });
   });
 }

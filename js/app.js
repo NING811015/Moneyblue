@@ -75,6 +75,48 @@ function downloadBlob(filename, content, mimeType) {
   URL.revokeObjectURL(url);
 }
 
+const activeScrollLockLayers = new Set();
+let savedScrollY = 0;
+
+function lockBodyScroll(layerKey) {
+  if (typeof window === "undefined" || typeof document === "undefined") return;
+  if (activeScrollLockLayers.size === 0) {
+    savedScrollY =
+      window.scrollY || document.documentElement?.scrollTop || 0;
+    document.documentElement?.classList?.add("scroll-locked");
+    const st = document.body?.style;
+    if (st) {
+      st.position = "fixed";
+      st.top = `-${savedScrollY}px`;
+      st.left = "0";
+      st.right = "0";
+      st.width = "100%";
+      st.overflow = "hidden";
+    }
+  }
+  activeScrollLockLayers.add(layerKey);
+}
+
+function unlockBodyScroll(layerKey) {
+  if (typeof window === "undefined" || typeof document === "undefined") return;
+  const hadLayer = activeScrollLockLayers.delete(layerKey);
+  if (hadLayer && activeScrollLockLayers.size === 0) {
+    document.documentElement?.classList?.remove("scroll-locked");
+    const st = document.body?.style;
+    if (st) {
+      st.position = "";
+      st.top = "";
+      st.left = "";
+      st.right = "";
+      st.width = "";
+      st.overflow = "";
+    }
+    if (typeof window.scrollTo === "function") {
+      window.scrollTo(0, savedScrollY);
+    }
+  }
+}
+
 function indexBy(rows, keyField) {
   const map = {};
   for (const row of rows || []) {
@@ -576,6 +618,7 @@ const ctx = {
     });
 
     backdrop.classList.remove("hidden");
+    lockBodyScroll("modal");
     if (typeof onMount === "function") {
       onMount(bodyEl);
     }
@@ -583,6 +626,7 @@ const ctx = {
 
   closeModal() {
     $("modal-backdrop")?.classList.add("hidden");
+    unlockBodyScroll("modal");
   },
 
   /**
@@ -694,14 +738,15 @@ const ctx = {
           bindItems(filtered);
         }
       });
-      setTimeout(() => searchEl.focus(), 20);
     }
 
     backdrop.classList.remove("hidden");
+    lockBodyScroll("picker");
   },
 
   closePickerModal() {
     $("picker-backdrop")?.classList.add("hidden");
+    unlockBodyScroll("picker");
   },
 };
 

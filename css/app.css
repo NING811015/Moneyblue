@@ -36,6 +36,11 @@ body {
   min-height: 100%;
 }
 
+html.scroll-locked {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
 /* Ultra-thin single-row Topbar */
 .topbar {
   position: sticky;
@@ -134,6 +139,8 @@ body {
 
 .mode-seg {
   display: inline-flex;
+  align-items: center;
+  height: 32px;
   background: var(--surface-2);
   border: 1px solid var(--border);
   border-radius: 7px;
@@ -142,6 +149,9 @@ body {
 }
 
 .mode-btn {
+  height: 100%;
+  display: inline-flex;
+  align-items: center;
   border: none;
   border-radius: 5px;
   background: transparent;
@@ -1109,6 +1119,7 @@ details.accordion[open] > summary.acc-summary::after {
   align-items: flex-end;
   justify-content: center;
   padding: 10px;
+  overscroll-behavior: contain;
 }
 
 @media (min-width: 520px) {
@@ -1148,6 +1159,7 @@ details.accordion[open] > summary.acc-summary::after {
 .modal-body {
   padding: 12px 14px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   font-size: 13px;
 }
 
@@ -1374,10 +1386,22 @@ details.accordion[open] > summary.acc-summary::after {
   background: var(--surface-2);
 }
 .card-summary-detail {
-  padding: 8px 10px 12px;
-  background: var(--surface-2);
-  border-bottom: 1px solid var(--border);
-  font-size: 12px;
+  margin: 4px 0 8px 10px;
+  padding: 8px 10px 10px 12px;
+  background: #F1F5F9;
+  border-left: 3px solid var(--accent);
+  border-radius: 0 8px 8px 0;
+  font-size: 11px;
+  font-weight: 400;
+}
+.card-summary-detail .cap-row-title,
+.card-summary-detail .cap-row-amt {
+  font-size: 11px;
+  font-weight: 500;
+}
+.card-summary-detail .cap-row-foot {
+  font-size: 10px;
+  font-weight: 400;
 }
 
 .reg-row-3line {
@@ -1438,6 +1462,7 @@ details.accordion[open] > summary.acc-summary::after {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  overscroll-behavior: contain;
 }
 .picker-group-head {
   font-size: 11px;
@@ -1548,6 +1573,64 @@ details.accordion[open] > summary.acc-summary::after {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+.entry-unified-card {
+  padding: 10px 12px;
+}
+.entry-row-merchant-cat {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+  gap: 8px;
+  align-items: end;
+}
+.entry-amount-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.entry-amount-row .amount-native-input {
+  font-size: 22px;
+  padding: 2px 4px;
+}
+.entry-row-ch-inst {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+}
+.entry-inst-col {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.entry-inst-btn {
+  height: 32px;
+  min-height: 32px;
+  padding: 0 8px;
+  width: auto;
+  min-width: 78px;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+}
+.entry-row-2col {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+  align-items: end;
+}
+.entry-submit-row {
+  display: flex;
+  justify-content: center;
+  padding-top: 4px;
+}
+.btn-entry-submit {
+  width: 78%;
+  max-width: 320px;
+  min-height: 40px;
+  font-size: 14px;
+  font-weight: 700;
 }
 .entry-row {
   display: flex;

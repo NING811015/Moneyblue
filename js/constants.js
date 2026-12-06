@@ -1,7 +1,7 @@
 /**
  * Domain constants & standard region mappings for Moneyblue PWA (Phase 2B-3.6, Schema 4.1).
  */
-export const APP_VERSION = "2B-3.9.0";
+export const APP_VERSION = "2B-3.10.0";
 
 /**
  * Allowed record provenance tags for Scheme C maintenance & seed re-import protection (D-28).
