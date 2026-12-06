@@ -95,6 +95,54 @@ function formatWarningLine(w) {
   return `⚠️ ${s}`;
 }
 
+function formatRuleRewardBadge(r, params, ctx) {
+  if (r.reward_mode === "fixed_per_tx") {
+    const bonus = Number(r.fixed_bonus_reward || 0);
+    const minTx = Number(r.min_tx_amount || 0);
+    const basePart = minTx
+      ? `滿${ctx.fmtNum(minTx)}送${ctx.fmtNum(bonus)}`
+      : `+${ctx.fmtNum(bonus)}元`;
+    const pct = Number(params.total_rate ?? r.total_rate ?? 0);
+    return pct > 0 ? `${basePart} (+${pct}%)` : basePart;
+  }
+  if (
+    r.reward_mode === "cumulative_tiered_fixed" &&
+    Array.isArray(r.tiered_fixed_rewards) &&
+    r.tiered_fixed_rewards.length > 0
+  ) {
+    const sorted = [...r.tiered_fixed_rewards].sort(
+      (a, b) => Number(a.min_spend || 0) - Number(b.min_spend || 0)
+    );
+    if (sorted.length === 1) {
+      return `滿${ctx.fmtNum(sorted[0].min_spend)}送${ctx.fmtNum(
+        sorted[0].reward
+      )}`;
+    }
+    const maxRew = Math.max(...sorted.map((t) => Number(t.reward || 0)));
+    return `階梯最高+${ctx.fmtNum(maxRew)}`;
+  }
+  if (
+    r.tier_overrides &&
+    typeof r.tier_overrides === "object" &&
+    !Array.isArray(r.tier_overrides) &&
+    !params.tier_applied
+  ) {
+    const tierRates = Object.values(r.tier_overrides)
+      .map((t) => Number(t?.total_rate))
+      .filter((n) => Number.isFinite(n));
+    if (tierRates.length > 0) {
+      const minR = Math.min(...tierRates);
+      const maxR = Math.max(...tierRates);
+      return minR === maxR ? `${minR}%` : `${minR}%–${maxR}%`;
+    }
+  }
+  const rate = params.total_rate ?? r.total_rate;
+  if (rate !== undefined && rate !== null && Number.isFinite(Number(rate))) {
+    return `${Number(rate)}%`;
+  }
+  return "依條件";
+}
+
 function openCardDetailModal(ctx, card, item, txDate) {
   if (!card) return;
   const bank = ctx.banksById[card.bank_id] || null;
@@ -124,10 +172,20 @@ function openCardDetailModal(ctx, card, item, txDate) {
             const channels = Array.isArray(r.payment_channels)
               ? r.payment_channels.join("、")
               : "";
+            const tierDetail =
+              Array.isArray(r.tiered_fixed_rewards) && r.tiered_fixed_rewards.length > 1
+                ? r.tiered_fixed_rewards
+                    .map(
+                      (t) =>
+                        `滿$${ctx.fmtNum(t.min_spend)}送$${ctx.fmtNum(t.reward)}`
+                    )
+                    .join(" / ")
+                : "";
             const notes = [
               r.switch_plan_name ? `切換方案：${r.switch_plan_name}` : "",
+              tierDetail,
               r.condition_summary || "",
-              r.min_amount ? `單筆滿 $${ctx.fmtNum(r.min_amount)}` : "",
+              r.min_tx_amount ? `單筆滿 $${ctx.fmtNum(r.min_tx_amount)}` : "",
               channels ? `載具：${channels}` : "",
               r.effective_from || r.effective_until
                 ? `期間：${r.effective_from || "不限"} ~ ${r.effective_until || "不限"}`
@@ -135,12 +193,7 @@ function openCardDetailModal(ctx, card, item, txDate) {
             ]
               .filter(Boolean)
               .join(" · ");
-            const rateDisplay =
-              params.reward_rate !== undefined && params.reward_rate !== null
-                ? `${params.reward_rate}%`
-                : params.fixed_bonus_twd
-                ? `+$${ctx.fmtNum(params.fixed_bonus_twd)}`
-                : "依條件";
+            const rateDisplay = formatRuleRewardBadge(r, params, ctx);
             return `
               <div class="list-row" style="align-items:flex-start;">
                 <div style="min-width:0;flex:1;">
@@ -174,15 +227,20 @@ function openCardDetailModal(ctx, card, item, txDate) {
           })
           .join("");
 
+  const metaParts = [
+    card.card_tier_level ? `等級：${card.card_tier_level}` : "",
+    card.statement_day ? `結帳日：每月 ${card.statement_day} 日` : "",
+  ].filter(Boolean);
+
   ctx.openModal({
     title: `${bankShort ? `${bankShort}｜` : ""}${card.name}`,
     bodyHtml: `
       <div class="callout callout-info" style="margin-top:0;margin-bottom:8px;">
-        <div>
-          卡片類型：${ctx.escapeHtml(card.card_type || "credit")}
-          ${card.card_tier_level ? ` · 等級：${ctx.escapeHtml(card.card_tier_level)}` : ""}
-          ${card.statement_day ? ` · 結帳日：每月 ${card.statement_day} 日` : ""}
-        </div>
+        ${
+          metaParts.length > 0
+            ? `<div>${ctx.escapeHtml(metaParts.join(" · "))}</div>`
+            : ""
+        }
         <div>
           海外刷退手續費：${
             card.fx_refund_fee_back === false ? "不退還 1.5% 手續費" : "依銀行規定"
@@ -190,7 +248,7 @@ function openCardDetailModal(ctx, card, item, txDate) {
           ${card.notes ? ` · ${ctx.escapeHtml(card.notes)}` : ""}
         </div>
       </div>
-      <div class="section-title"><span>全部有效規則與額度上限（${rules.length} 條）</span></div>
+      <div class="section-title"><span>回饋與額度</span></div>
       <div>${ruleRowsHtml}</div>
       ${
         urls.length > 0
@@ -461,14 +519,14 @@ function renderDecideResultsHtml(ctx) {
     ${
       verifiedList.length === 0
         ? `<div class="inline-empty-bar">
-            <span>✅ 已查證符合卡片：${ctx.escapeHtml(
-              res.verifiedEmptyMessage || "目前條件下無符合之已查證卡片"
+            <span>可用回饋：${ctx.escapeHtml(
+              res.verifiedEmptyMessage || "目前條件下無符合卡片"
             )}</span>
           </div>`
         : `
           <div class="section-title" style="margin-top:6px;">
-            <span>✅ 已查證符合卡片（${verifiedList.length} 項）</span>
-            ${res.is_rate_only ? '<span class="muted">純費率排序</span>' : ""}
+            <span>可用回饋</span>
+            <span class="muted">${verifiedList.length} 項</span>
           </div>
           ${verifiedList
             .map((item, idx) => renderRecCard(ctx, item, idx, true, decideState.txDate))
@@ -567,26 +625,21 @@ export function renderDecideTab(container, ctx) {
 
       <div class="form-row-2" style="margin-top:6px;">
         <div class="field">
-          <label for="dec-region">消費地區</label>
-          <select id="dec-region" name="dec_region" class="select select-sm">
-            ${STANDARD_REGIONS.map(
-              (r) =>
-                `<option value="${r.code}" ${
-                  decideState.region === r.code ? "selected" : ""
-                }>${ctx.escapeHtml(r.label)}</option>`
-            ).join("")}
-          </select>
+          <span style="font-size:11px;font-weight:700;color:var(--muted);">消費地區</span>
+          <button type="button" id="btn-dec-region" class="picker-trigger picker-trigger-sm" aria-label="選擇消費地區">
+            <span>${ctx.escapeHtml(
+              STANDARD_REGIONS.find((r) => r.code === decideState.region)?.label ||
+                decideState.region
+            )}</span>
+            <span class="muted">▾</span>
+          </button>
         </div>
         <div class="field">
-          <label for="dec-currency">幣別</label>
-          <select id="dec-currency" name="dec_currency" class="select select-sm">
-            ${CURRENCIES.map(
-              (c) =>
-                `<option value="${c}" ${
-                  decideState.currency === c ? "selected" : ""
-                }>${ctx.escapeHtml(getCurrencyLabel(c))}</option>`
-            ).join("")}
-          </select>
+          <span style="font-size:11px;font-weight:700;color:var(--muted);">幣別</span>
+          <button type="button" id="btn-dec-currency" class="picker-trigger picker-trigger-sm" aria-label="選擇幣別">
+            <span>${ctx.escapeHtml(getCurrencyLabel(decideState.currency))}</span>
+            <span class="muted">▾</span>
+          </button>
         </div>
       </div>
 
@@ -595,16 +648,11 @@ export function renderDecideTab(container, ctx) {
           ? `
         <div class="form-row-2" style="margin-top:6px;">
           <div class="field">
-            <label for="dec-channel-tag">類別</label>
-            <select id="dec-channel-tag" name="dec_channel_tag" class="select select-sm">
-              <option value="">全部</option>
-              ${DECIDE_CHANNEL_TAGS.map(
-                (tag) =>
-                  `<option value="${ctx.escapeHtml(tag)}" ${
-                    decideState.channelTag === tag ? "selected" : ""
-                  }>${ctx.escapeHtml(tag)}</option>`
-              ).join("")}
-            </select>
+            <span style="font-size:11px;font-weight:700;color:var(--muted);">類別</span>
+            <button type="button" id="btn-dec-channel-tag" class="picker-trigger picker-trigger-sm" aria-label="選擇消費類別">
+              <span>${ctx.escapeHtml(decideState.channelTag || "全部")}</span>
+              <span class="muted">▾</span>
+            </button>
           </div>
           <div class="field">
             <span class="label" style="font-size:11px;font-weight:700;color:var(--muted);">通路型態</span>
@@ -617,7 +665,7 @@ export function renderDecideTab(container, ctx) {
               }" data-dec-ch3="online">線上</button>
               <button type="button" id="btn-dec-mode-online-os" class="mode-btn ${
                 active3Mode === "online_overseas" ? "active" : ""
-              }" data-dec-ch3="online_overseas">線上(海外收單)</button>
+              }" data-dec-ch3="online_overseas">海外收單</button>
             </div>
           </div>
         </div>
@@ -745,15 +793,32 @@ export function renderDecideTab(container, ctx) {
     refreshResultsOnly();
   });
 
-  container.querySelector("#dec-region")?.addEventListener("change", (e) => {
-    decideState.region = e.target.value;
-    decideState.currency = getRegionDefaultCurrency(decideState.region);
-    ctx.renderActiveTab();
+  container.querySelector("#btn-dec-region")?.addEventListener("click", () => {
+    ctx.openPickerModal({
+      title: "選擇消費地區",
+      options: STANDARD_REGIONS.map((r) => ({ value: r.code, label: r.label })),
+      selectedValue: decideState.region,
+      onSelect: (val) => {
+        decideState.region = val;
+        decideState.currency = getRegionDefaultCurrency(decideState.region);
+        ctx.renderActiveTab();
+      },
+    });
   });
 
-  container.querySelector("#dec-currency")?.addEventListener("change", (e) => {
-    decideState.currency = e.target.value;
-    refreshResultsOnly();
+  container.querySelector("#btn-dec-currency")?.addEventListener("click", () => {
+    ctx.openPickerModal({
+      title: "選擇幣別",
+      options: CURRENCIES.map((c) => ({
+        value: c,
+        label: getCurrencyLabel(c),
+      })),
+      selectedValue: decideState.currency,
+      onSelect: (val) => {
+        decideState.currency = val;
+        ctx.renderActiveTab();
+      },
+    });
   });
 
   container.querySelectorAll("[data-dec-channel]").forEach((btn) => {
@@ -788,10 +853,20 @@ export function renderDecideTab(container, ctx) {
   });
 
   container
-    .querySelector("#dec-channel-tag")
-    ?.addEventListener("change", (e) => {
-      decideState.channelTag = e.target.value;
-      refreshResultsOnly();
+    .querySelector("#btn-dec-channel-tag")
+    ?.addEventListener("click", () => {
+      ctx.openPickerModal({
+        title: "選擇類別",
+        options: [
+          { value: "", label: "全部" },
+          ...DECIDE_CHANNEL_TAGS.map((tag) => ({ value: tag, label: tag })),
+        ],
+        selectedValue: decideState.channelTag,
+        onSelect: (val) => {
+          decideState.channelTag = val;
+          ctx.renderActiveTab();
+        },
+      });
     });
 
   container.querySelectorAll("[data-dec-tbrand]").forEach((btn) => {

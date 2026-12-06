@@ -1,7 +1,7 @@
 /**
  * Domain constants & standard region mappings for Moneyblue PWA (Phase 2B-3.6, Schema 4.1).
  */
-export const APP_VERSION = "2B-3.8.0";
+export const APP_VERSION = "2B-3.9.0";
 
 /**
  * Allowed record provenance tags for Scheme C maintenance & seed re-import protection (D-28).
@@ -142,6 +142,38 @@ export const CURRENCY_LABELS = Object.freeze({
 
 export function getCurrencyLabel(code) {
   return CURRENCY_LABELS[code] || code;
+}
+
+export const CURRENCY_SYMBOLS = Object.freeze({
+  TWD: "NT$",
+  JPY: "￥",
+  KRW: "₩",
+  THB: "฿",
+  SGD: "S$",
+  HKD: "HK$",
+  VND: "₫",
+  USD: "$",
+  EUR: "€",
+  GBP: "£",
+});
+
+export function getCurrencySymbol(code) {
+  return CURRENCY_SYMBOLS[code] || `${code || ""} `;
+}
+
+export function formatCurrencyAmount(
+  amount,
+  currency = "TWD",
+  { plusSign = false } = {}
+) {
+  const num = Number(amount || 0);
+  const absFormatted = Math.abs(num).toLocaleString("zh-TW", {
+    maximumFractionDigits: 2,
+  });
+  const sym = getCurrencySymbol(currency);
+  if (plusSign) return `+${sym}${absFormatted}`;
+  if (num < 0) return `-${sym}${absFormatted}`;
+  return `${sym}${absFormatted}`;
 }
 
 /**

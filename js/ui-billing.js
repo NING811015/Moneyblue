@@ -1,23 +1,19 @@
 import {
   addMonthsToYearMonth,
-  buildEarlyPayoffEvent,
   computeBankCreditUsage,
   computeRemainingInstallmentPrincipal,
   formatPeriodRangeLabel,
-  shiftTransactionToNextCycle,
   summarizeAutopayGroups,
 } from "./billing.js";
 import {
   TICKET_BRAND_TO_TOPUP_CHANNEL,
-  getCurrencyLabel,
+  formatCurrencyAmount,
   sortTicketsByBrandAndName,
 } from "./constants.js";
 import { put, updateInstallmentRecords } from "./db.js";
 import {
   buildBalanceAdjustmentBatch,
-  buildEditBatch,
   commitLedgerBatch,
-  generateId,
   initializeTicketTracking,
 } from "./ledger.js";
 import {
@@ -25,7 +21,7 @@ import {
   computeUsedCapFromTransactions,
   resolveEffectiveRuleParams,
 } from "./reward-engine.js";
-import { openTxActionModal } from "./ui-entry.js";
+import { openTxActionModal, renderGroupedTxListHtml } from "./ui-entry.js";
 
 const billingState = {
   subTab: "records", // "records" | "rewards"
@@ -34,6 +30,7 @@ const billingState = {
   txKeyword: "",
   cycleFilter: "",
   expandedCardKeys: {},
+  openAccordions: new Set(["tickets", "autopay", "cards", "inst"]),
 };
 
 function getCycleOptions(todayIso) {
@@ -139,58 +136,6 @@ function openBalanceAdjustModal(ctx, ticket) {
   });
 }
 
-async function handleShiftNextCycle(ctx, txId) {
-  const origTx = ctx.ledger.activeTransactions.find((t) => t.tx_id === txId);
-  if (!origTx) return;
-  const card = ctx.cardsById[origTx.card_id];
-  const bank = card ? ctx.banksById[card.bank_id] : null;
-  if (!card) {
-    ctx.showToast("找不到對應卡片");
-    return;
-  }
-
-  try {
-    const shifted = shiftTransactionToNextCycle(origTx, card, bank);
-    const sameBatchRows = ctx.ledger.activeTransactions.filter(
-      (t) => t.batch_id === origTx.batch_id
-    );
-    const newBatchId = generateId("batch");
-    const newSourceOpId = generateId("op");
-    const nowIso = new Date().toISOString();
-
-    const replacementTransactions = sameBatchRows.map((row) => {
-      const updatedRow =
-        row.tx_id === origTx.tx_id
-          ? {
-              ...row,
-              posted_date: shifted.posted_date,
-              billing_cycle_override: shifted.billing_cycle_override,
-            }
-          : { ...row };
-      return {
-        ...updatedRow,
-        tx_id: generateId("tx"),
-        batch_id: newBatchId,
-        source_op_id: newSourceOpId,
-        created_at: nowIso,
-      };
-    });
-
-    const editBatch = buildEditBatch({
-      targetBatchId: origTx.batch_id,
-      existingTransactions: ctx.rawStores.transactions,
-      replacementTransactions,
-      transactionDate: ctx.todayIso(),
-    });
-    await commitLedgerBatch(ctx.db, editBatch);
-    await ctx.reloadState();
-    ctx.renderActiveTab();
-    ctx.showToast(`已移至 ${shifted.billing_cycle_override} 期（上限累計同步移轉）`);
-  } catch (err) {
-    ctx.showToast(`移至下期失敗：${err.message}`);
-  }
-}
-
 async function handleMarkInstallmentPaid(ctx, planId, eventId) {
   const plan = ctx.rawStores.installment_plans.find((p) => p.plan_id === planId);
   const planEvents = ctx.rawStores.installment_events.filter(
@@ -213,35 +158,6 @@ async function handleMarkInstallmentPaid(ctx, planId, eventId) {
     remainingScheduled.length === 0
       ? "該分期計畫已全數繳清"
       : `已標記第 ${target.period_index || ""} 期繳清`
-  );
-}
-
-async function handleEarlyPayoff(ctx, planId) {
-  const plan = ctx.rawStores.installment_plans.find((p) => p.plan_id === planId);
-  const planEvents = ctx.rawStores.installment_events.filter(
-    (e) => e.plan_id === planId
-  );
-  if (!plan || plan.status !== "active") return;
-
-  const card = ctx.cardsById[plan.card_id];
-  const bank = ctx.banksById[plan.bank_id];
-  const stmtDay = card?.statement_day ?? bank?.default_statement_day ?? 15;
-  const dueDay = card?.due_day ?? bank?.default_due_day ?? null;
-
-  const { updatedPlan, updatedEvents, payoffEvent } = buildEarlyPayoffEvent(
-    plan,
-    planEvents,
-    ctx.todayIso(),
-    stmtDay,
-    dueDay
-  );
-  await updateInstallmentRecords(ctx.db, updatedPlan, updatedEvents);
-  await ctx.reloadState();
-  ctx.renderActiveTab();
-  ctx.showToast(
-    `已轉為提前清償單筆（${payoffEvent.cycle_key} 期 ${ctx.fmtNum(
-      payoffEvent.principal_amount
-    )} 元）`
   );
 }
 
@@ -394,7 +310,7 @@ function buildCardRewardSummaries(ctx, cycleKey) {
         effectiveFrom: rule.effective_from,
         effectiveUntil: rule.effective_until,
       });
-      const poolKey = `${rule.cap_group_id || rule.rule_id}__${periodKey}`;
+      const poolKey = rule.cap_group_id || rule.rule_id;
       if (seenPools.has(poolKey)) continue;
       seenPools.add(poolKey);
 
@@ -441,6 +357,26 @@ function buildCardRewardSummaries(ctx, cycleKey) {
 
     const totalUsedCaps = caps.reduce((acc, c) => acc + c.used, 0);
     const maxPct = caps.reduce((m, c) => Math.max(m, c.pct), 0);
+    const targetYm = cycleKey || today.slice(0, 7);
+    let periodSpendTwd = 0;
+    for (const tx of ctx.ledger.activeTransactions || []) {
+      if (!tx || !memberIdSet.has(tx.card_id)) continue;
+      if (
+        tx.transaction_kind !== "purchase" &&
+        tx.transaction_kind !== "refund" &&
+        tx.transaction_kind !== "ticket_topup" &&
+        tx.transaction_kind !== "bill_settlement"
+      ) {
+        continue;
+      }
+      const txYm = String(
+        tx.billing_cycle_override || tx.posted_date || tx.transaction_date || ""
+      ).slice(0, 7);
+      if (cycleKey && txYm !== targetYm) continue;
+      if (!cycleKey && txYm !== today.slice(0, 7)) continue;
+      const rate = ctx.fxRates?.[tx.currency || "TWD"] ?? 1;
+      periodSpendTwd += Number(tx.amount || 0) * rate;
+    }
 
     return {
       ...unit,
@@ -449,12 +385,15 @@ function buildCardRewardSummaries(ctx, cycleKey) {
       caps,
       totalUsedCaps,
       maxPct,
+      periodSpendTwd: Math.round(periodSpendTwd),
     };
   });
 
   summaries.sort((a, b) => {
+    if (b.periodSpendTwd !== a.periodSpendTwd) {
+      return b.periodSpendTwd - a.periodSpendTwd;
+    }
     if (b.maxPct !== a.maxPct) return b.maxPct - a.maxPct;
-    if (b.totalUsedCaps !== a.totalUsedCaps) return b.totalUsedCaps - a.totalUsedCaps;
     return a.label.localeCompare(b.label, "zh-Hant");
   });
 
@@ -510,73 +449,6 @@ function getFilteredTransactions(ctx) {
     });
 }
 
-function renderRecordsListHtml(ctx, filteredTxs) {
-  if (filteredTxs.length === 0) {
-    return `<div class="muted" style="padding:10px 0;">查無符合條件的交易紀錄。</div>`;
-  }
-  const kindMap = {
-    purchase: "消費",
-    refund: "刷退",
-    ticket_topup: "加值",
-    adjustment: "校正",
-    bill_accrual: "立帳",
-    bill_settlement: "結清",
-  };
-  return filteredTxs
-    .map((tx) => {
-      const label = tx.card_id
-        ? ctx.formatCardWithBank(tx.card_id)
-        : ctx.subAccountsById[tx.account_id]?.name || "現金";
-      const isRefund = tx.transaction_kind === "refund";
-      return `
-        <div class="list-row">
-          <div style="min-width:0;">
-            <div>
-              <strong>${ctx.escapeHtml(label)}</strong>
-              <span class="pill ${isRefund ? "pill-danger" : ""}">${ctx.escapeHtml(
-        kindMap[tx.transaction_kind] || tx.transaction_kind
-      )}</span>
-              ${
-                tx.card_variant_currency
-                  ? `<span class="pill pill-accent">${ctx.escapeHtml(
-                      getCurrencyLabel(tx.card_variant_currency)
-                    )}</span>`
-                  : ""
-              }
-              ${
-                tx.card_holder_type === "supplementary"
-                  ? '<span class="pill pill-accent">附卡</span>'
-                  : ""
-              }
-              ${
-                tx.billing_cycle_override
-                  ? `<span class="pill pill-warn">改期 ${ctx.escapeHtml(
-                      tx.billing_cycle_override
-                    )}</span>`
-                  : ""
-              }
-            </div>
-            <div class="muted">
-              ${ctx.escapeHtml(tx.transaction_date)}
-              ${tx.expense_category ? ` · ${ctx.escapeHtml(tx.expense_category)}` : ""}
-              ${tx.payment_channel ? ` · ${ctx.escapeHtml(tx.payment_channel)}` : ""}
-              ${tx.merchant ? ` · ${ctx.escapeHtml(tx.merchant)}` : ""}
-              ${tx.note ? ` · ${ctx.escapeHtml(tx.note)}` : ""}
-            </div>
-          </div>
-          <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
-            <div style="font-weight:700;${
-              isRefund ? "color:var(--danger);" : ""
-            }">${ctx.escapeHtml(tx.currency)} ${ctx.fmtNum(tx.amount)}</div>
-            <button type="button" class="btn btn-xs" data-bill-tx-action="${ctx.escapeHtml(
-              tx.tx_id
-            )}" aria-label="編輯、刷退或刪除">✏️</button>
-          </div>
-        </div>`;
-    })
-    .join("");
-}
-
 function renderRecordsSubtabHtml(ctx, today) {
   const monthSet = new Set([today.slice(0, 7)]);
   for (const tx of ctx.ledger.activeTransactions || []) {
@@ -584,8 +456,10 @@ function renderRecordsSubtabHtml(ctx, today) {
   }
   const txMonths = Array.from(monthSet).sort((a, b) => b.localeCompare(a));
 
-  const instOptions = [];
-  instOptions.push({ value: "__CASH__", label: "現金" });
+  const instOptions = [
+    { value: "", label: "全部支付工具" },
+    { value: "__CASH__", label: "現金" },
+  ];
   for (const card of Object.values(ctx.cardsById)) {
     if (!card) continue;
     instOptions.push({
@@ -601,40 +475,32 @@ function renderRecordsSubtabHtml(ctx, today) {
     });
   }
 
+  const cycleLabel =
+    billingState.txCycle === "__ALL__" ? "全部期間" : billingState.txCycle;
+  const instLabel =
+    instOptions.find((o) => o.value === billingState.txInstrument)?.label ||
+    "全部支付工具";
   const filteredTxs = getFilteredTransactions(ctx);
 
-  return `
+  return {
+    txMonths,
+    instOptions,
+    html: `
     <div class="card">
       <div class="form-row-2">
         <div class="field">
-          <label for="bill-tx-cycle">期間</label>
-          <select id="bill-tx-cycle" name="bill_tx_cycle" class="select select-sm">
-            <option value="__ALL__" ${
-              billingState.txCycle === "__ALL__" ? "selected" : ""
-            }>全部期間</option>
-            ${txMonths
-              .map(
-                (m) =>
-                  `<option value="${ctx.escapeHtml(m)}" ${
-                    billingState.txCycle === m ? "selected" : ""
-                  }>${ctx.escapeHtml(m)}</option>`
-              )
-              .join("")}
-          </select>
+          <span style="font-size:11px;font-weight:700;color:var(--muted);">期間</span>
+          <button type="button" id="btn-bill-tx-cycle" class="picker-trigger picker-trigger-sm" aria-label="篩選消費期間">
+            <span>${ctx.escapeHtml(cycleLabel)}</span>
+            <span class="muted">▾</span>
+          </button>
         </div>
         <div class="field">
-          <label for="bill-tx-inst">支付工具</label>
-          <select id="bill-tx-inst" name="bill_tx_inst" class="select select-sm">
-            <option value="">全部支付工具</option>
-            ${instOptions
-              .map(
-                (opt) =>
-                  `<option value="${ctx.escapeHtml(opt.value)}" ${
-                    billingState.txInstrument === opt.value ? "selected" : ""
-                  }>${ctx.escapeHtml(opt.label)}</option>`
-              )
-              .join("")}
-          </select>
+          <span style="font-size:11px;font-weight:700;color:var(--muted);">支付工具</span>
+          <button type="button" id="btn-bill-tx-inst" class="picker-trigger picker-trigger-sm" aria-label="篩選支付工具">
+            <span>${ctx.escapeHtml(instLabel)}</span>
+            <span class="muted">▾</span>
+          </button>
         </div>
       </div>
       <div class="field" style="margin-top:6px;">
@@ -647,12 +513,15 @@ function renderRecordsSubtabHtml(ctx, today) {
 
     <div class="card">
       <div class="card-header">
-        <h2 class="card-title">消費紀錄明細</h2>
+        <h2 class="card-title">消費明細</h2>
         <span class="pill" id="bill-tx-count">${filteredTxs.length} 筆</span>
       </div>
-      <div id="bill-tx-list">${renderRecordsListHtml(ctx, filteredTxs)}</div>
+      <div id="bill-tx-list">${renderGroupedTxListHtml(ctx, filteredTxs, {
+        actionAttr: "data-bill-tx-action",
+      })}</div>
     </div>
-  `;
+  `,
+  };
 }
 
 export function renderBillingTab(container, ctx) {
@@ -709,16 +578,28 @@ export function renderBillingTab(container, ctx) {
         c.status === "active"
     )
   );
-  const bankUsages = creditBanks.map((bank) =>
-    computeBankCreditUsage({
-      bank,
-      cards: ctx.cardsById,
-      activeTransactions: ctx.ledger.activeTransactions,
-      installmentPlans: ctx.rawStores.installment_plans,
-      installmentEvents: ctx.rawStores.installment_events,
-      fxRates: ctx.fxRates,
-    })
+  const bankUsages = creditBanks
+    .map((bank) =>
+      computeBankCreditUsage({
+        bank,
+        cards: ctx.cardsById,
+        activeTransactions: ctx.ledger.activeTransactions,
+        installmentPlans: ctx.rawStores.installment_plans,
+        installmentEvents: ctx.rawStores.installment_events,
+        fxRates: ctx.fxRates,
+      })
+    )
+    .sort((a, b) => (b.credit_limit ?? -1) - (a.credit_limit ?? -1));
+
+  const txByIdMap = new Map(
+    (ctx.ledger.activeTransactions || []).map((t) => [t.tx_id, t])
   );
+  const isAccOpen = (key) =>
+    billingState.openAccordions.has(key) ? "open" : "";
+  const cycleBtnLabel =
+    billingState.cycleFilter === "__ALL__"
+      ? "全部期別"
+      : `${billingState.cycleFilter} 期`;
 
   const anchorDate = selectedCycle ? `${selectedCycle}-15` : today;
   const renderTicketRow = (t) => {
@@ -777,299 +658,292 @@ export function renderBillingTab(container, ctx) {
 
   const rewardsSubtabHtml = `
     <!-- ① 電子票證與過渡帳戶 -->
-    <div class="card">
-      <div class="card-header">
-        <h2 class="card-title">電子票證與過渡帳戶</h2>
-        <span class="pill">${enabledTickets.length} 張已啟用</span>
+    <details class="accordion card" data-bill-acc="tickets" ${isAccOpen("tickets")}>
+      <summary class="acc-summary">
+        <span>電子票證與過渡帳戶（${enabledTickets.length} 張）</span>
+      </summary>
+      <div class="acc-body">
+        ${
+          enabledTickets.length === 0
+            ? `<div class="muted">目前尚無已啟用電子票證，請至「設定 → 電子票證管理」啟用。</div>`
+            : enabledTickets.map((t) => renderTicketRow(t)).join("")
+        }
+        ${
+          passthroughs.length > 0
+            ? `<div class="section-title" style="margin-top:8px;"><span>過渡用帳戶</span></div>
+              ${passthroughs
+                .map((p) => {
+                  const bal = ctx.ledger.subAccountBalances[p.sub_account_id] ?? 0;
+                  return `
+                    <div class="list-row" style="padding:5px 0;">
+                      <strong>${ctx.escapeHtml(p.name)}</strong>
+                      <strong>未結 NT$ ${ctx.fmtNum(bal)}</strong>
+                    </div>`;
+                })
+                .join("")}`
+            : ""
+        }
       </div>
-      ${
-        enabledTickets.length === 0
-          ? `<div class="muted">目前尚無已啟用電子票證，請至「設定 → 電子票證管理」啟用。</div>`
-          : enabledTickets.map((t) => renderTicketRow(t)).join("")
-      }
-      ${
-        passthroughs.length > 0
-          ? `<div class="section-title" style="margin-top:8px;"><span>過渡用帳戶</span></div>
-            ${passthroughs
-              .map((p) => {
-                const bal = ctx.ledger.subAccountBalances[p.sub_account_id] ?? 0;
-                return `
-                  <div class="list-row" style="padding:5px 0;">
-                    <strong>${ctx.escapeHtml(p.name)}</strong>
-                    <strong>未結 NT$ ${ctx.fmtNum(bal)}</strong>
-                  </div>`;
-              })
-              .join("")}`
-          : ""
-      }
-    </div>
+    </details>
 
-    <!-- ② 扣繳組應繳 -->
-    <div class="card">
-      <div class="card-header">
-        <h2 class="card-title">扣繳組應繳</h2>
-        <select id="bill-cycle-select" name="bill_cycle_select" aria-label="篩選帳單期別" class="select select-sm" style="width:auto;">
-          ${cycleOptions
-            .map(
-              (c) =>
-                `<option value="${c}" ${
-                  billingState.cycleFilter === c ? "selected" : ""
-                }>${c} 期</option>`
-            )
-            .join("")}
-          <option value="__ALL__" ${
-            billingState.cycleFilter === "__ALL__" ? "selected" : ""
-          }>全部期別</option>
-        </select>
+    <!-- ② 扣繳預估 -->
+    <details class="accordion card" data-bill-acc="autopay" ${isAccOpen("autopay")}>
+      <summary class="acc-summary">
+        <span>扣繳預估（${autopayGroups.length} 組）</span>
+      </summary>
+      <div class="acc-body">
+        <div class="btn-row-right" style="margin-bottom:8px;">
+          <button type="button" id="btn-bill-cycle" class="picker-trigger picker-trigger-sm" style="width:auto;" aria-label="篩選帳單期別">
+            <span>${ctx.escapeHtml(cycleBtnLabel)}</span>
+            <span class="muted">▾</span>
+          </button>
+        </div>
+        ${
+          autopayGroups.length === 0
+            ? `<div class="muted">此期別尚無應繳刷卡或分期紀錄。</div>`
+            : autopayGroups
+                .map((grp) => {
+                  const groupDisplayName =
+                    ctx.banksById[grp.group_key]?.name || grp.group_key;
+                  const currencyBadges = Object.entries(grp.amounts_by_currency)
+                    .map(
+                      ([cur, amt]) =>
+                        `<span class="currency-badge-sm">${ctx.escapeHtml(
+                          formatCurrencyAmount(Math.round(amt * 100) / 100, cur)
+                        )}</span>`
+                    )
+                    .join("");
+                  return `
+                    <details class="reg-group">
+                      <summary class="autopay-group-summary">
+                        <div style="min-width:0;">
+                          <strong>${ctx.escapeHtml(groupDisplayName)}</strong>
+                          <span class="muted">▾</span>
+                          <div class="muted" style="font-size:11px;">
+                            台幣合計約$${ctx.fmtNum(
+                              grp.estimated_total_twd_reference
+                            )}${
+                              grp.by_holder_breakdown.supplementary > 0
+                                ? ` ｜ 主 NT$${ctx.fmtNum(
+                                    grp.by_holder_breakdown.primary
+                                  )} · 附 NT$${ctx.fmtNum(
+                                    grp.by_holder_breakdown.supplementary
+                                  )}`
+                                : ""
+                            }
+                          </div>
+                        </div>
+                        <div class="autopay-badges-right">${currencyBadges}</div>
+                      </summary>
+                      <div style="margin-top:6px;border-top:1px solid var(--border);padding-top:4px;">
+                        ${grp.items
+                          .map((item) => {
+                            const cName = ctx.cardsById[item.card_id]
+                              ? ctx.formatCardWithBank(item.card_id)
+                              : item.card_id;
+                            const origTx = item.tx_id
+                              ? txByIdMap.get(item.tx_id)
+                              : null;
+                            const pureDate = origTx?.transaction_date || "";
+                            return `
+                              <div class="list-row" style="padding:4px 0;">
+                                <div style="min-width:0;">
+                                  <div>
+                                    <span style="font-weight:600;">${ctx.escapeHtml(
+                                      cName
+                                    )}</span>
+                                    ${
+                                      item.source === "installment_event"
+                                        ? '<span class="pill pill-accent">分期</span>'
+                                        : ""
+                                    }
+                                    ${
+                                      item.transaction_kind === "refund"
+                                        ? '<span class="pill pill-ok">刷退</span>'
+                                        : ""
+                                    }
+                                    ${
+                                      item.card_holder_type === "supplementary"
+                                        ? '<span class="pill pill-accent">附卡</span>'
+                                        : ""
+                                    }
+                                  </div>
+                                  ${
+                                    pureDate
+                                      ? `<div class="muted">${ctx.escapeHtml(
+                                          pureDate
+                                        )}</div>`
+                                      : ""
+                                  }
+                                </div>
+                                <strong style="flex-shrink:0;${
+                                  item.transaction_kind === "refund"
+                                    ? "color:var(--ok);"
+                                    : ""
+                                }">${ctx.escapeHtml(
+                              formatCurrencyAmount(item.amount, item.currency)
+                            )}</strong>
+                              </div>`;
+                          })
+                          .join("")}
+                      </div>
+                    </details>`;
+                })
+                .join("")
+        }
       </div>
-      ${
-        autopayGroups.length === 0
-          ? `<div class="muted">此期別尚無應繳刷卡或分期紀錄。</div>`
-          : autopayGroups
-              .map((grp) => {
-                const currencyBadges = Object.entries(grp.amounts_by_currency)
-                  .map(
-                    ([cur, amt]) =>
-                      `<span class="currency-badge">${ctx.escapeHtml(
-                        cur
-                      )} ${ctx.fmtNum(Math.round(amt * 100) / 100)}</span>`
-                  )
-                  .join("");
-                const modeLabel =
-                  grp.autopay_mode === "auto_same_bank"
-                    ? "同銀行扣繳"
-                    : grp.autopay_mode === "auto_cross_bank"
-                    ? "跨行扣繳"
-                    : "手動繳款";
-                return `
-                  <div class="reg-group">
-                    <div class="card-header" style="margin-bottom:2px;">
-                      <strong>${ctx.escapeHtml(grp.group_key)}</strong>
-                      <span class="pill">${ctx.escapeHtml(modeLabel)}</span>
-                    </div>
-                    <div class="currency-split">${currencyBadges}</div>
-                    <div class="muted">
-                      估計台幣合計（參考用）：NT$ ${ctx.fmtNum(
-                        grp.estimated_total_twd_reference
-                      )}
+    </details>
+
+    <!-- ③ 各卡回饋狀況（全部有效卡單列摘要，點擊展開獨立去重上限池） -->
+    <details class="accordion card" data-bill-acc="cards" ${isAccOpen("cards")}>
+      <summary class="acc-summary">
+        <span>各卡回饋狀況（${cardSummaries.length} 張）</span>
+      </summary>
+      <div class="acc-body">
+        ${
+          cardSummaries.length === 0
+            ? `<div class="muted">尚未匯入有效信用卡。</div>`
+            : cardSummaries
+                .map((cs) => {
+                  const isOpen = Boolean(billingState.expandedCardKeys[cs.unitKey]);
+                  const mainCap = cs.caps[0] || null;
+                  const capShortText = mainCap
+                    ? `主上限 ${mainCap.pct}%`
+                    : "無上限";
+                  return `
+                    <div>
+                      <div class="card-summary-row" data-toggle-card-summary="${ctx.escapeHtml(
+                        cs.unitKey
+                      )}" role="button" tabindex="0">
+                        <div style="min-width:0;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                          <strong style="font-size:13px;">${ctx.escapeHtml(cs.label)}</strong>
+                          ${
+                            cs.activePlanLabel
+                              ? `<span class="pill pill-accent">${ctx.escapeHtml(
+                                  cs.activePlanLabel
+                                )}</span>`
+                              : ""
+                          }
+                        </div>
+                        <span class="muted" style="font-size:12px;flex-shrink:0;">
+                          本期刷 ${ctx.escapeHtml(
+                            formatCurrencyAmount(cs.periodSpendTwd, "TWD")
+                          )} · ${ctx.escapeHtml(capShortText)} ${isOpen ? "▴" : "▾"}
+                        </span>
+                      </div>
                       ${
-                        grp.by_holder_breakdown.supplementary > 0
-                          ? ` ｜ 主卡 NT$${ctx.fmtNum(
-                              grp.by_holder_breakdown.primary
-                            )} · 附卡 NT$${ctx.fmtNum(
-                              grp.by_holder_breakdown.supplementary
-                            )}`
+                        isOpen
+                          ? `<div class="card-summary-detail">
+                              ${
+                                cs.caps.length === 0
+                                  ? `<div class="muted">此卡目前無上限規則（共 ${cs.rulesCount} 條無上限基本／加碼規則）。</div>`
+                                  : cs.caps
+                                      .map((capItem) => {
+                                        const fillCls =
+                                          capItem.pct >= 95
+                                            ? "danger"
+                                            : capItem.pct >= 75
+                                            ? "warn"
+                                            : "";
+                                        const unit =
+                                          capItem.params.cap_type === "reward"
+                                            ? "回饋"
+                                            : "消費";
+                                        return `
+                                          <div class="cap-row">
+                                            <div class="cap-row-head">
+                                              <span class="cap-row-title">${ctx.escapeHtml(
+                                                capItem.title
+                                              )}</span>
+                                              <span class="cap-row-amt">${ctx.fmtNum(
+                                                capItem.used
+                                              )} / ${ctx.fmtNum(capItem.capAmount)} ${unit}</span>
+                                            </div>
+                                            <div class="progress-track">
+                                              <div class="progress-fill ${fillCls}" style="width:${
+                                          capItem.pct
+                                        }%"></div>
+                                            </div>
+                                            <div class="cap-row-foot">
+                                              <span>${ctx.escapeHtml(capItem.periodLabel)}${
+                                          capItem.params.tier_applied
+                                            ? ` · ${ctx.escapeHtml(
+                                                capItem.params.tier_applied
+                                              )}`
+                                            : ""
+                                        }</span>
+                                              <span>${capItem.pct}%</span>
+                                            </div>
+                                          </div>`;
+                                      })
+                                      .join("")
+                              }
+                            </div>`
                           : ""
                       }
-                    </div>
-                    <div style="margin-top:6px;border-top:1px solid var(--border);padding-top:4px;">
-                      ${grp.items
-                        .map((item) => {
-                          const cName = ctx.cardsById[item.card_id]
-                            ? ctx.formatCardWithBank(item.card_id)
-                            : item.card_id;
-                          return `
-                            <div class="list-row" style="padding:4px 0;">
-                              <div>
-                                <span style="font-weight:600;">${ctx.escapeHtml(
-                                  cName
-                                )}</span>
-                                ${
-                                  item.source === "installment_event"
-                                    ? '<span class="pill pill-accent">分期</span>'
-                                    : ""
-                                }
-                                ${
-                                  item.transaction_kind === "refund"
-                                    ? '<span class="pill pill-danger">刷退</span>'
-                                    : ""
-                                }
-                                ${
-                                  item.card_holder_type === "supplementary"
-                                    ? '<span class="pill pill-accent">附卡</span>'
-                                    : ""
-                                }
-                                <span class="muted">· ${ctx.escapeHtml(item.cycle_key)}${
-                            item.due_date ? ` (繳 ${ctx.escapeHtml(item.due_date)})` : ""
-                          }</span>
-                              </div>
-                              <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
-                                <strong style="${
-                                  item.transaction_kind === "refund"
-                                    ? "color:var(--danger);"
-                                    : ""
-                                }">${ctx.escapeHtml(item.currency)} ${ctx.fmtNum(
-                            item.amount
-                          )}</strong>
-                                ${
-                                  item.source === "transaction"
-                                    ? `<button type="button" class="btn btn-xs" data-shift-tx="${ctx.escapeHtml(
-                                        item.tx_id
-                                      )}">移至下期</button>`
-                                    : ""
-                                }
-                              </div>
-                            </div>`;
-                        })
-                        .join("")}
-                    </div>
-                  </div>`;
-              })
-              .join("")
-      }
-    </div>
-
-    <!-- ③ 各卡回饋狀況（全部有效卡單列摘要，點擊展開獨立上限池與規則） -->
-    <div class="card">
-      <div class="card-header">
-        <h2 class="card-title">各卡回饋狀況</h2>
-        <span class="pill">${cardSummaries.length} 張</span>
+                    </div>`;
+                })
+                .join("")
+        }
       </div>
-      ${
-        cardSummaries.length === 0
-          ? `<div class="muted">尚未匯入有效信用卡。</div>`
-          : cardSummaries
-              .map((cs) => {
-                const isOpen = Boolean(billingState.expandedCardKeys[cs.unitKey]);
-                const summaryBadge =
-                  cs.caps.length > 0
-                    ? `上限 ${cs.caps.length} 池 · 最高 ${cs.maxPct}%`
-                    : `${cs.rulesCount} 條規則`;
-                return `
-                  <div>
-                    <div class="card-summary-row" data-toggle-card-summary="${ctx.escapeHtml(
-                      cs.unitKey
-                    )}" role="button" tabindex="0">
-                      <div style="min-width:0;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                        <strong style="font-size:13px;">${ctx.escapeHtml(cs.label)}</strong>
-                        ${
-                          cs.activePlanLabel
-                            ? `<span class="pill pill-accent">${ctx.escapeHtml(
-                                cs.activePlanLabel
-                              )}</span>`
-                            : ""
-                        }
-                      </div>
-                      <span class="muted" style="font-size:12px;flex-shrink:0;">
-                        ${ctx.escapeHtml(summaryBadge)} ${isOpen ? "▴" : "▾"}
-                      </span>
-                    </div>
-                    ${
-                      isOpen
-                        ? `<div class="card-summary-detail">
-                            ${
-                              cs.caps.length === 0
-                                ? `<div class="muted">此卡目前無上限規則（共 ${cs.rulesCount} 條無上限基本／加碼規則）。</div>`
-                                : cs.caps
-                                    .map((capItem) => {
-                                      const fillCls =
-                                        capItem.pct >= 95
-                                          ? "danger"
-                                          : capItem.pct >= 75
-                                          ? "warn"
-                                          : "";
-                                      const unit =
-                                        capItem.params.cap_type === "reward"
-                                          ? "回饋"
-                                          : "消費";
-                                      return `
-                                        <div class="cap-row">
-                                          <div class="cap-row-head">
-                                            <span class="cap-row-title">${ctx.escapeHtml(
-                                              capItem.title
-                                            )}</span>
-                                            <span class="cap-row-amt">${ctx.fmtNum(
-                                              capItem.used
-                                            )} / ${ctx.fmtNum(capItem.capAmount)} ${unit}</span>
-                                          </div>
-                                          <div class="progress-track">
-                                            <div class="progress-fill ${fillCls}" style="width:${
-                                        capItem.pct
-                                      }%"></div>
-                                          </div>
-                                          <div class="cap-row-foot">
-                                            <span>${ctx.escapeHtml(capItem.periodLabel)}${
-                                        capItem.params.tier_applied
-                                          ? ` · ${ctx.escapeHtml(
-                                              capItem.params.tier_applied
-                                            )}`
-                                          : ""
-                                      }</span>
-                                            <span>${capItem.pct}%</span>
-                                          </div>
-                                        </div>`;
-                                    })
-                                    .join("")
-                            }
-                          </div>`
-                        : ""
-                    }
-                  </div>`;
-              })
-              .join("")
-      }
-    </div>
+    </details>
 
     <!-- ④ 進行中分期 -->
-    ${
-      activePlans.length === 0
-        ? `<div class="card">
-            <div class="card-header" style="margin-bottom:0;">
-              <h2 class="card-title">進行中分期</h2>
-              <span class="pill">0 筆</span>
-            </div>
-          </div>`
-        : `
-        <div class="card">
-          <div class="card-header">
-            <h2 class="card-title">進行中分期（${activePlans.length} 筆）</h2>
-          </div>
-          ${activePlans
-            .map((plan) => {
-              const planEvents = ctx.rawStores.installment_events
-                .filter((e) => e.plan_id === plan.plan_id)
-                .sort((a, b) => (a.period_index || 999) - (b.period_index || 999));
-              const rem = computeRemainingInstallmentPrincipal([plan], planEvents);
-              const cName = ctx.cardsById[plan.card_id]
-                ? ctx.formatCardWithBank(plan.card_id)
-                : plan.card_id;
-              return `
-                <div class="reg-group">
-                  <div class="card-header" style="margin-bottom:4px;">
-                    <strong>${ctx.escapeHtml(cName)} (${plan.periods}期)</strong>
-                    <button type="button" class="btn btn-xs btn-soft" data-early-payoff="${ctx.escapeHtml(
-                      plan.plan_id
-                    )}">提前清償 $${ctx.fmtNum(rem)}</button>
-                  </div>
-                  ${planEvents
-                    .map(
-                      (ev) => `
-                    <div class="list-row" style="padding:4px 0;">
-                      <span class="muted">第 ${ev.period_index ?? "-"} 期（${ctx.escapeHtml(
-                        ev.cycle_key
-                      )}）· NT$${ctx.fmtNum(ev.principal_amount)}</span>
-                      ${
-                        ev.status === "scheduled"
-                          ? `<button type="button" class="btn btn-xs" data-pay-plan="${ctx.escapeHtml(
-                              plan.plan_id
-                            )}" data-pay-ev="${ctx.escapeHtml(
-                              ev.event_id
-                            )}">標記已繳</button>`
-                          : `<span class="pill ${
-                              ev.status === "paid" ? "pill-ok" : ""
-                            }">${ev.status === "paid" ? "已繳" : "已取消"}</span>`
-                      }
-                    </div>`
-                    )
-                    .join("")}
-                </div>`;
-            })
-            .join("")}
-        </div>`
-    }
+    <details class="accordion card" data-bill-acc="inst" ${isAccOpen("inst")}>
+      <summary class="acc-summary">
+        <span>進行中分期（${activePlans.length} 筆）</span>
+      </summary>
+      <div class="acc-body">
+        ${
+          activePlans.length === 0
+            ? `<div class="muted">目前無進行中分期計畫。</div>`
+            : activePlans
+                .map((plan) => {
+                  const planEvents = ctx.rawStores.installment_events
+                    .filter((e) => e.plan_id === plan.plan_id)
+                    .sort((a, b) => (a.period_index || 999) - (b.period_index || 999));
+                  const rem = computeRemainingInstallmentPrincipal([plan], planEvents);
+                  const cName = ctx.cardsById[plan.card_id]
+                    ? ctx.formatCardWithBank(plan.card_id)
+                    : plan.card_id;
+                  return `
+                    <div class="reg-group">
+                      <div class="card-header" style="margin-bottom:4px;">
+                        <strong>${ctx.escapeHtml(cName)} (${plan.periods}期)</strong>
+                        <span class="muted">剩餘 ${ctx.escapeHtml(
+                          formatCurrencyAmount(rem, "TWD")
+                        )}</span>
+                      </div>
+                      ${planEvents
+                        .map(
+                          (ev) => `
+                        <div class="list-row" style="padding:4px 0;">
+                          <span class="muted">第 ${ev.period_index ?? "-"} 期（${ctx.escapeHtml(
+                            ev.cycle_key
+                          )}）· NT$${ctx.fmtNum(ev.principal_amount)}</span>
+                          ${
+                            ev.status === "scheduled"
+                              ? `<button type="button" class="btn btn-xs" data-pay-plan="${ctx.escapeHtml(
+                                  plan.plan_id
+                                )}" data-pay-ev="${ctx.escapeHtml(
+                                  ev.event_id
+                                )}">標記已繳</button>`
+                              : `<span class="pill ${
+                                  ev.status === "paid" ? "pill-ok" : ""
+                                }">${ev.status === "paid" ? "已繳" : "已取消"}</span>`
+                          }
+                        </div>`
+                        )
+                        .join("")}
+                    </div>`;
+                })
+                .join("")
+        }
+      </div>
+    </details>
 
-    <!-- ⑤ 信用卡額度與使用率（最底，預設收合） -->
-    <details class="accordion card">
+    <!-- ⑤ 信用卡額度與使用率（由高到低，預設收合） -->
+    <details class="accordion card" data-bill-acc="limits" ${isAccOpen("limits")}>
       <summary class="acc-summary">
         <span>信用卡額度與使用率（${bankUsages.length} 家銀行）</span>
       </summary>
@@ -1117,16 +991,19 @@ export function renderBillingTab(container, ctx) {
     </details>
   `;
 
+  const recView =
+    billingState.subTab === "records" ? renderRecordsSubtabHtml(ctx, today) : null;
+
   container.innerHTML = `
     <div class="subtab-bar" role="tablist">
       <button type="button" class="subtab-btn ${
         billingState.subTab === "records" ? "active" : ""
-      }" data-bill-subtab="records">消費紀錄</button>
+      }" data-bill-subtab="records">消費明細</button>
       <button type="button" class="subtab-btn ${
         billingState.subTab === "rewards" ? "active" : ""
       }" data-bill-subtab="rewards">回饋狀況</button>
     </div>
-    ${billingState.subTab === "records" ? renderRecordsSubtabHtml(ctx, today) : rewardsSubtabHtml}
+    ${billingState.subTab === "records" ? recView.html : rewardsSubtabHtml}
   `;
 
   container.querySelectorAll("[data-bill-subtab]").forEach((btn) => {
@@ -1150,14 +1027,35 @@ export function renderBillingTab(container, ctx) {
     };
     bindTxActions();
 
-    container.querySelector("#bill-tx-cycle")?.addEventListener("change", (e) => {
-      billingState.txCycle = e.target.value;
-      ctx.renderActiveTab();
-    });
-    container.querySelector("#bill-tx-inst")?.addEventListener("change", (e) => {
-      billingState.txInstrument = e.target.value;
-      ctx.renderActiveTab();
-    });
+    container
+      .querySelector("#btn-bill-tx-cycle")
+      ?.addEventListener("click", () => {
+        ctx.openPickerModal({
+          title: "選擇期間",
+          options: [
+            { value: "__ALL__", label: "全部期間" },
+            ...recView.txMonths.map((m) => ({ value: m, label: m })),
+          ],
+          selectedValue: billingState.txCycle,
+          onSelect: (val) => {
+            billingState.txCycle = val;
+            ctx.renderActiveTab();
+          },
+        });
+      });
+    container
+      .querySelector("#btn-bill-tx-inst")
+      ?.addEventListener("click", () => {
+        ctx.openPickerModal({
+          title: "選擇支付工具",
+          options: recView.instOptions,
+          selectedValue: billingState.txInstrument,
+          onSelect: (val) => {
+            billingState.txInstrument = val;
+            ctx.renderActiveTab();
+          },
+        });
+      });
     container.querySelector("#bill-tx-kw")?.addEventListener("input", (e) => {
       billingState.txKeyword = e.target.value;
       const listEl = container.querySelector("#bill-tx-list");
@@ -1165,12 +1063,22 @@ export function renderBillingTab(container, ctx) {
       const filtered = getFilteredTransactions(ctx);
       if (countEl) countEl.textContent = `${filtered.length} 筆`;
       if (listEl) {
-        listEl.innerHTML = renderRecordsListHtml(ctx, filtered);
+        listEl.innerHTML = renderGroupedTxListHtml(ctx, filtered, {
+          actionAttr: "data-bill-tx-action",
+        });
         bindTxActions();
       }
     });
     return;
   }
+
+  container.querySelectorAll("details.accordion[data-bill-acc]").forEach((det) => {
+    det.addEventListener("toggle", () => {
+      const key = det.getAttribute("data-bill-acc");
+      if (det.open) billingState.openAccordions.add(key);
+      else billingState.openAccordions.delete(key);
+    });
+  });
 
   container.querySelectorAll("[data-adjust-ticket]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1179,12 +1087,20 @@ export function renderBillingTab(container, ctx) {
     });
   });
 
-  container
-    .querySelector("#bill-cycle-select")
-    ?.addEventListener("change", (e) => {
-      billingState.cycleFilter = e.target.value;
-      ctx.renderActiveTab();
+  container.querySelector("#btn-bill-cycle")?.addEventListener("click", () => {
+    ctx.openPickerModal({
+      title: "篩選扣繳期別",
+      options: [
+        ...cycleOptions.map((c) => ({ value: c, label: `${c} 期` })),
+        { value: "__ALL__", label: "全部期別" },
+      ],
+      selectedValue: billingState.cycleFilter,
+      onSelect: (val) => {
+        billingState.cycleFilter = val;
+        ctx.renderActiveTab();
+      },
     });
+  });
 
   container.querySelectorAll("[data-toggle-card-summary]").forEach((row) => {
     const toggle = () => {
@@ -1201,12 +1117,6 @@ export function renderBillingTab(container, ctx) {
     });
   });
 
-  container.querySelectorAll("[data-shift-tx]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      handleShiftNextCycle(ctx, btn.getAttribute("data-shift-tx"));
-    });
-  });
-
   container.querySelectorAll("[data-pay-ev]").forEach((btn) => {
     btn.addEventListener("click", () => {
       handleMarkInstallmentPaid(
@@ -1214,12 +1124,6 @@ export function renderBillingTab(container, ctx) {
         btn.getAttribute("data-pay-plan"),
         btn.getAttribute("data-pay-ev")
       );
-    });
-  });
-
-  container.querySelectorAll("[data-early-payoff]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      handleEarlyPayoff(ctx, btn.getAttribute("data-early-payoff"));
     });
   });
 }

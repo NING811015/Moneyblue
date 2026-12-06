@@ -44,7 +44,43 @@ const settingsState = {
   cardMgmtFilter: "all", // "all" | "needs_expiry" | "needs_review"
   cardMgmtSearch: "",
   calYear: "",
+  newProjCur: "JPY",
 };
+
+function extractTierNames(rule) {
+  const names = [];
+  const pushName = (val) => {
+    const name = String(val || "").trim();
+    if (name && !names.includes(name)) names.push(name);
+  };
+  const pushFromSource = (src) => {
+    if (!src) return;
+    if (Array.isArray(src)) {
+      for (const item of src) {
+        if (typeof item === "string") pushName(item);
+        else if (item && typeof item === "object") {
+          pushName(item.tier_name || item.tier_level || item.name);
+        }
+      }
+    } else if (typeof src === "object") {
+      for (const key of Object.keys(src)) pushName(key);
+    }
+  };
+  pushFromSource(rule?.tier_overrides);
+  if (names.length === 0) pushFromSource(rule?.tiers);
+  return names;
+}
+
+function renderSafeSection(ctx, label, renderFn) {
+  try {
+    return renderFn();
+  } catch (err) {
+    console.error(`[Moneyblue] Settings section error (${label}):`, err);
+    return `<div class="callout callout-danger">「${ctx.escapeHtml(
+      label
+    )}」區塊載入失敗：${ctx.escapeHtml(err?.message || String(err))}</div>`;
+  }
+}
 
 const STORE_LABELS = {
   banks: "銀行 banks",
@@ -614,9 +650,8 @@ function getSwitchGroupMeta(ctx, grp) {
   const tierOpts = [];
   for (const r of relatedRules) {
     if (r.tier_source === "card_tier_level") {
-      for (const t of r.tier_overrides || r.tiers || []) {
-        const tName = t?.tier_name || t?.tier_level;
-        if (tName && !tierOpts.some((o) => o.value === tName)) {
+      for (const tName of extractTierNames(r)) {
+        if (!tierOpts.some((o) => o.value === tName)) {
           tierOpts.push({ value: tName, label: tName });
         }
       }
@@ -678,28 +713,25 @@ function renderSwitchGroupsHtml(ctx) {
       }
       const selId = `sw-grp-${idx}`;
       const seriesLabel = ctx.getSwitchGroupDisplayName(grp.key, grp.cards);
+      const currentLabel =
+        options.find((o) => o.value === current)?.label ||
+        current ||
+        "（未指定方案）";
       return `
         <div class="list-row">
           <div style="min-width:0;">
-            <label for="${selId}" style="font-weight:700;display:block;">${ctx.escapeHtml(
+            <span style="font-weight:700;display:block;">${ctx.escapeHtml(
         seriesLabel
-      )}</label>
+      )}</span>
           </div>
-          <select id="${selId}" name="sw_grp_${ctx.escapeHtml(
+          <button type="button" id="${selId}" class="picker-trigger picker-trigger-sm" style="width:auto;max-width:170px;" data-switch-group-btn="${ctx.escapeHtml(
         grp.key
-      )}" class="select select-sm" style="width:auto;max-width:170px;" data-switch-group="${ctx.escapeHtml(
-        grp.key
-      )}" data-switch-mode="${mode}">
-            <option value="">（未指定方案）</option>
-            ${options
-              .map(
-                (opt) =>
-                  `<option value="${ctx.escapeHtml(opt.value)}" ${
-                    current === opt.value ? "selected" : ""
-                  }>${ctx.escapeHtml(opt.label)}</option>`
-              )
-              .join("")}
-          </select>
+      )}" data-switch-mode="${mode}" data-current="${ctx.escapeHtml(
+        current
+      )}">
+            <span>${ctx.escapeHtml(currentLabel)}</span>
+            <span class="picker-caret">▾</span>
+          </button>
         </div>`;
     })
     .join("");
@@ -897,6 +929,41 @@ function openRuleEditModal(
     ["unlimited", "無期限"],
   ];
 
+  let selStatus = baseRule.status === "inactive" ? "inactive" : "active";
+  let selCat = baseRule.category || "general";
+  let selScope = baseRule.currency_scope || "domestic_twd";
+  let selCapType = baseRule.cap_type || "reward";
+  let selCapPeriod = baseRule.cap_period || "calendar_month";
+
+  const statusPickerOpts = [
+    { value: "active", label: "active（啟用）" },
+    { value: "inactive", label: "inactive（停用）" },
+  ];
+  const catPickerOpts = [
+    ...catOptions.map(([v, lbl]) => ({ value: v, label: lbl })),
+    ...(!catOptions.some(([v]) => v === selCat) && selCat
+      ? [{ value: selCat, label: selCat }]
+      : []),
+  ];
+  const scopePickerOpts = [
+    ...scopeOptions.map(([v, lbl]) => ({ value: v, label: lbl })),
+    ...(!scopeOptions.some(([v]) => v === selScope) && selScope
+      ? [{ value: selScope, label: selScope }]
+      : []),
+  ];
+  const capTypePickerOpts = [
+    { value: "reward", label: "回饋上限 (reward)" },
+    { value: "spend", label: "消費金額上限 (spend)" },
+  ];
+  const capPeriodPickerOpts = [
+    ...capPeriods.map(([v, lbl]) => ({ value: v, label: lbl })),
+    ...(!capPeriods.some(([v]) => v === selCapPeriod) && selCapPeriod
+      ? [{ value: selCapPeriod, label: selCapPeriod }]
+      : []),
+  ];
+  const getPickerLabel = (list, val) =>
+    list.find((o) => o.value === val)?.label || String(val || "");
+
   ctx.openModal({
     title: isNew
       ? "新增回饋規則"
@@ -917,56 +984,25 @@ function openRuleEditModal(
           )}" />
         </div>
         <div class="field">
-          <label for="re-status">規則狀態</label>
-          <select id="re-status" name="re_status" class="select select-sm">
-            <option value="active" ${
-              baseRule.status !== "inactive" ? "selected" : ""
-            }>active（啟用）</option>
-            <option value="inactive" ${
-              baseRule.status === "inactive" ? "selected" : ""
-            }>inactive（停用）</option>
-          </select>
+          <span>規則狀態</span>
+          <button type="button" id="btn-re-status" class="picker-trigger picker-trigger-sm">
+            <span>${ctx.escapeHtml(getPickerLabel(statusPickerOpts, selStatus))}</span>
+            <span class="picker-caret">▾</span>
+          </button>
         </div>
         <div class="field">
-          <label for="re-cat">消費類別</label>
-          <select id="re-cat" name="re_cat" class="select select-sm">
-            ${catOptions
-              .map(
-                ([v, lbl]) =>
-                  `<option value="${v}" ${
-                    baseRule.category === v ? "selected" : ""
-                  }>${lbl}</option>`
-              )
-              .join("")}
-            ${
-              !catOptions.some(([v]) => v === baseRule.category) && baseRule.category
-                ? `<option value="${ctx.escapeHtml(
-                    baseRule.category
-                  )}" selected>${ctx.escapeHtml(baseRule.category)}</option>`
-                : ""
-            }
-          </select>
+          <span>消費類別</span>
+          <button type="button" id="btn-re-cat" class="picker-trigger picker-trigger-sm">
+            <span>${ctx.escapeHtml(getPickerLabel(catPickerOpts, selCat))}</span>
+            <span class="picker-caret">▾</span>
+          </button>
         </div>
         <div class="field">
-          <label for="re-scope">幣別與地區範圍</label>
-          <select id="re-scope" name="re_scope" class="select select-sm">
-            ${scopeOptions
-              .map(
-                ([v, lbl]) =>
-                  `<option value="${v}" ${
-                    baseRule.currency_scope === v ? "selected" : ""
-                  }>${lbl}</option>`
-              )
-              .join("")}
-            ${
-              !scopeOptions.some(([v]) => v === baseRule.currency_scope) &&
-              baseRule.currency_scope
-                ? `<option value="${ctx.escapeHtml(
-                    baseRule.currency_scope
-                  )}" selected>${ctx.escapeHtml(baseRule.currency_scope)}</option>`
-                : ""
-            }
-          </select>
+          <span>幣別與地區範圍</span>
+          <button type="button" id="btn-re-scope" class="picker-trigger picker-trigger-sm">
+            <span>${ctx.escapeHtml(getPickerLabel(scopePickerOpts, selScope))}</span>
+            <span class="picker-caret">▾</span>
+          </button>
         </div>
         <div class="field">
           <label for="re-base-rate">基本回饋率 (%)</label>
@@ -1001,28 +1037,18 @@ function openRuleEditModal(
           }" />
         </div>
         <div class="field">
-          <label for="re-cap-type">上限計算基準</label>
-          <select id="re-cap-type" name="re_cap_type" class="select select-sm">
-            <option value="reward" ${
-              (baseRule.cap_type || "reward") === "reward" ? "selected" : ""
-            }>回饋上限 (reward)</option>
-            <option value="spend" ${
-              baseRule.cap_type === "spend" ? "selected" : ""
-            }>消費金額上限 (spend)</option>
-          </select>
+          <span>上限計算基準</span>
+          <button type="button" id="btn-re-cap-type" class="picker-trigger picker-trigger-sm">
+            <span>${ctx.escapeHtml(getPickerLabel(capTypePickerOpts, selCapType))}</span>
+            <span class="picker-caret">▾</span>
+          </button>
         </div>
         <div class="field">
-          <label for="re-cap-period">上限週期</label>
-          <select id="re-cap-period" name="re_cap_period" class="select select-sm">
-            ${capPeriods
-              .map(
-                ([v, lbl]) =>
-                  `<option value="${v}" ${
-                    baseRule.cap_period === v ? "selected" : ""
-                  }>${lbl}</option>`
-              )
-              .join("")}
-          </select>
+          <span>上限週期</span>
+          <button type="button" id="btn-re-cap-period" class="picker-trigger picker-trigger-sm">
+            <span>${ctx.escapeHtml(getPickerLabel(capPeriodPickerOpts, selCapPeriod))}</span>
+            <span class="picker-caret">▾</span>
+          </button>
         </div>
         <div class="field">
           <label for="re-verified">查證日期 verified_at</label>
@@ -1122,18 +1148,16 @@ function openRuleEditModal(
           const updated = {
             ...baseRule,
             plan_name: planName,
-            status: document.getElementById("re-status")?.value || "active",
-            category: document.getElementById("re-cat")?.value || "general",
-            currency_scope:
-              document.getElementById("re-scope")?.value || "domestic_twd",
+            status: selStatus || "active",
+            category: selCat || "general",
+            currency_scope: selScope || "domestic_twd",
             base_rate: Number.isFinite(baseRate) ? baseRate : 0,
             bonus_rate: Number.isFinite(bonusRate) ? bonusRate : 0,
             total_rate: Number.isFinite(totalRate) ? totalRate : 0,
             overflow_rate: ovRaw === "" ? null : Number(ovRaw),
             cap_amount: capRaw === "" ? null : Number(capRaw),
-            cap_type: document.getElementById("re-cap-type")?.value || "reward",
-            cap_period:
-              document.getElementById("re-cap-period")?.value || "calendar_month",
+            cap_type: selCapType || "reward",
+            cap_period: selCapPeriod || "calendar_month",
             effective_from: effFrom || null,
             effective_until: effUntil || null,
             verified_at: verRaw || null,
@@ -1164,6 +1188,37 @@ function openRuleEditModal(
       },
     ],
     onMount: (bodyEl) => {
+      const wirePicker = (btnId, title, options, getVal, setVal) => {
+        const btn = bodyEl.querySelector(btnId);
+        btn?.addEventListener("click", () => {
+          ctx.openPickerModal({
+            title,
+            options,
+            selectedValue: getVal(),
+            onSelect: (val, opt) => {
+              setVal(val);
+              const span = btn.querySelector("span");
+              if (span) span.textContent = opt?.label || val;
+            },
+          });
+        });
+      };
+      wirePicker("#btn-re-status", "規則狀態", statusPickerOpts, () => selStatus, (v) => {
+        selStatus = v;
+      });
+      wirePicker("#btn-re-cat", "消費類別", catPickerOpts, () => selCat, (v) => {
+        selCat = v;
+      });
+      wirePicker("#btn-re-scope", "幣別與地區範圍", scopePickerOpts, () => selScope, (v) => {
+        selScope = v;
+      });
+      wirePicker("#btn-re-cap-type", "上限計算基準", capTypePickerOpts, () => selCapType, (v) => {
+        selCapType = v;
+      });
+      wirePicker("#btn-re-cap-period", "上限週期", capPeriodPickerOpts, () => selCapPeriod, (v) => {
+        selCapPeriod = v;
+      });
+
       bodyEl
         .querySelector("#btn-fill-today-verified")
         ?.addEventListener("click", () => {
@@ -1184,42 +1239,51 @@ function openAddCardModal(ctx) {
     ctx.showToast("請先匯入或新增銀行");
     return;
   }
+  let selBankId = banksList[0]?.bank_id || "";
+  let selType = "credit";
+  let selNetwork = "VISA";
+  const bankPickerOpts = banksList.map((b) => ({
+    value: b.bank_id,
+    label: b.name,
+    sublabel: b.bank_code || "",
+  }));
+  const typePickerOpts = [
+    { value: "credit", label: "信用卡 (credit)" },
+    { value: "debit", label: "簽帳金融卡 (debit)" },
+  ];
+  const networkPickerOpts = ["VISA", "Mastercard", "JCB", "AE"].map((n) => ({
+    value: n,
+    label: n,
+  }));
+
   ctx.openModal({
     title: "新增卡片",
     bodyHtml: `
       <div class="form-row-2">
         <div class="field">
-          <label for="ac-bank">所屬銀行</label>
-          <select id="ac-bank" name="ac_bank" class="select select-sm">
-            ${banksList
-              .map(
-                (b) =>
-                  `<option value="${ctx.escapeHtml(b.bank_id)}">${ctx.escapeHtml(
-                    b.name
-                  )}</option>`
-              )
-              .join("")}
-          </select>
+          <span>所屬銀行</span>
+          <button type="button" id="btn-ac-bank" class="picker-trigger picker-trigger-sm">
+            <span>${ctx.escapeHtml(banksList[0]?.name || "請選擇銀行")}</span>
+            <span class="picker-caret">▾</span>
+          </button>
         </div>
         <div class="field">
           <label for="ac-name">卡片名稱（純卡名，免加銀行前綴）</label>
           <input id="ac-name" name="ac_name" type="text" class="input input-sm" />
         </div>
         <div class="field">
-          <label for="ac-type">卡片類型</label>
-          <select id="ac-type" name="ac_type" class="select select-sm">
-            <option value="credit">信用卡 (credit)</option>
-            <option value="debit">簽帳金融卡 (debit)</option>
-          </select>
+          <span>卡片類型</span>
+          <button type="button" id="btn-ac-type" class="picker-trigger picker-trigger-sm">
+            <span>信用卡 (credit)</span>
+            <span class="picker-caret">▾</span>
+          </button>
         </div>
         <div class="field">
-          <label for="ac-network">發卡組織</label>
-          <select id="ac-network" name="ac_network" class="select select-sm">
-            <option value="VISA">VISA</option>
-            <option value="Mastercard">Mastercard</option>
-            <option value="JCB">JCB</option>
-            <option value="AE">AE</option>
-          </select>
+          <span>發卡組織</span>
+          <button type="button" id="btn-ac-network" class="picker-trigger picker-trigger-sm">
+            <span>VISA</span>
+            <span class="picker-caret">▾</span>
+          </button>
         </div>
         <div class="field">
           <label for="ac-stmt">結帳日 (1-31)</label>
@@ -1247,7 +1311,7 @@ function openAddCardModal(ctx) {
         label: "新增卡片",
         className: "btn btn-primary",
         onClick: async () => {
-          const bankId = document.getElementById("ac-bank")?.value || "";
+          const bankId = selBankId || "";
           const name = document.getElementById("ac-name")?.value?.trim() || "";
           if (!bankId || !name) {
             ctx.showToast("請選擇銀行並輸入卡片名稱");
@@ -1261,8 +1325,8 @@ function openAddCardModal(ctx) {
             card_id: generateId("card"),
             bank_id: bankId,
             name,
-            card_type: document.getElementById("ac-type")?.value || "credit",
-            network: document.getElementById("ac-network")?.value || "VISA",
+            card_type: selType || "credit",
+            network: selNetwork || "VISA",
             statement_day: stmtRaw
               ? Number(stmtRaw)
               : bank?.default_statement_day ?? null,
@@ -1290,6 +1354,32 @@ function openAddCardModal(ctx) {
         },
       },
     ],
+    onMount: (bodyEl) => {
+      const wirePicker = (btnId, title, options, getVal, setVal) => {
+        const btn = bodyEl.querySelector(btnId);
+        btn?.addEventListener("click", () => {
+          ctx.openPickerModal({
+            title,
+            options,
+            selectedValue: getVal(),
+            onSelect: (val, opt) => {
+              setVal(val);
+              const span = btn.querySelector("span");
+              if (span) span.textContent = opt?.label || val;
+            },
+          });
+        });
+      };
+      wirePicker("#btn-ac-bank", "選擇銀行", bankPickerOpts, () => selBankId, (v) => {
+        selBankId = v;
+      });
+      wirePicker("#btn-ac-type", "卡片類型", typePickerOpts, () => selType, (v) => {
+        selType = v;
+      });
+      wirePicker("#btn-ac-network", "發卡組織", networkPickerOpts, () => selNetwork, (v) => {
+        selNetwork = v;
+      });
+    },
   });
 }
 
@@ -1833,6 +1923,14 @@ function renderAnnualReviewBanner(ctx) {
 
 function openBankEditModal(ctx, bank, vipOpts = []) {
   const curVip = bank.vip_tier || "";
+  let selVip = curVip;
+  const vipPickerOpts = [
+    { value: "", label: "一般/未設" },
+    ...(curVip && !vipOpts.includes(curVip)
+      ? [{ value: curVip, label: curVip }]
+      : []),
+    ...vipOpts.map((opt) => ({ value: opt, label: opt })),
+  ];
   ctx.openModal({
     title: `編輯銀行：${bank.name}`,
     bodyHtml: `
@@ -1853,25 +1951,11 @@ function openBankEditModal(ctx, bank, vipOpts = []) {
       ${
         vipOpts.length > 0
           ? `<div class="field" style="margin-top:6px;">
-              <label for="be-vip">VIP 等級</label>
-              <select id="be-vip" name="be_vip" class="select select-sm">
-                <option value="">一般/未設</option>
-                ${
-                  curVip && !vipOpts.includes(curVip)
-                    ? `<option value="${ctx.escapeHtml(curVip)}" selected>${ctx.escapeHtml(
-                        curVip
-                      )}</option>`
-                    : ""
-                }
-                ${vipOpts
-                  .map(
-                    (opt) =>
-                      `<option value="${ctx.escapeHtml(opt)}" ${
-                        curVip === opt ? "selected" : ""
-                      }>${ctx.escapeHtml(opt)}</option>`
-                  )
-                  .join("")}
-              </select>
+              <span>VIP 等級</span>
+              <button type="button" id="btn-be-vip" class="picker-trigger picker-trigger-sm">
+                <span>${ctx.escapeHtml(selVip || "一般/未設")}</span>
+                <span class="picker-caret">▾</span>
+              </button>
             </div>`
           : `<div class="field" style="margin-top:6px;">
               <label for="be-vip">VIP 等級（選填）</label>
@@ -1890,7 +1974,10 @@ function openBankEditModal(ctx, bank, vipOpts = []) {
           const shortRaw =
             document.getElementById("be-short")?.value?.trim() || null;
           const limRaw = document.getElementById("be-limit")?.value?.trim() || "";
-          const vipRaw = document.getElementById("be-vip")?.value?.trim() || null;
+          const vipRaw =
+            vipOpts.length > 0
+              ? selVip || null
+              : document.getElementById("be-vip")?.value?.trim() || null;
           const creditLimit = limRaw === "" ? null : Number(limRaw);
           if (limRaw !== "" && (!Number.isFinite(creditLimit) || creditLimit < 0)) {
             ctx.showToast("信用額度格式無效");
@@ -1911,6 +1998,21 @@ function openBankEditModal(ctx, bank, vipOpts = []) {
         },
       },
     ],
+    onMount: (bodyEl) => {
+      const btnVip = bodyEl.querySelector("#btn-be-vip");
+      btnVip?.addEventListener("click", () => {
+        ctx.openPickerModal({
+          title: "選擇 VIP 等級",
+          options: vipPickerOpts,
+          selectedValue: selVip,
+          onSelect: (val, opt) => {
+            selVip = val;
+            const span = btnVip.querySelector("span");
+            if (span) span.textContent = opt?.label || val || "一般/未設";
+          },
+        });
+      });
+    },
   });
 }
 
@@ -1999,15 +2101,11 @@ function openAddBankModal(ctx) {
 function collectVipOptionsByBank(ctx) {
   const map = {};
   for (const r of Object.values(ctx.rulesById)) {
-    if (
-      !r ||
-      r.status === "inactive" ||
-      r.tier_source !== "bank_vip_tier" ||
-      !Array.isArray(r.tiers)
-    ) {
+    if (!r || r.status === "inactive" || r.tier_source !== "bank_vip_tier") {
       continue;
     }
-    const tierNames = r.tiers.map((t) => t?.tier_name).filter(Boolean);
+    const tierNames = extractTierNames(r);
+    if (tierNames.length === 0) continue;
     for (const cid of r.card_ids || []) {
       const bankId = ctx.cardsById[cid]?.bank_id;
       if (!bankId) continue;
@@ -2089,9 +2187,18 @@ export function renderSettingsTab(container, ctx) {
   const hasCalDefaultForYear = Boolean(
     DEFAULT_TW_CALENDAR_OVERRIDES[settingsState.calYear]
   );
+  const travelLockPid = travelLock.enabled ? travelLock.project_id || "" : "";
+  const travelLockProj = travelLockPid ? ctx.projectsById[travelLockPid] : null;
+  const travelLockLabel = travelLockProj
+    ? `${travelLockProj.name}（${travelLockProj.default_currency}）`
+    : "（不鎖定／一般日常記帳）";
+  const foreignCurrencies = CURRENCIES.filter((c) => c !== "TWD");
+  if (!foreignCurrencies.includes(settingsState.newProjCur)) {
+    settingsState.newProjCur = foreignCurrencies[0] || "JPY";
+  }
 
   container.innerHTML = `
-    ${renderAnnualReviewBanner(ctx)}
+    ${renderSafeSection(ctx, "年度檢視提醒", () => renderAnnualReviewBanner(ctx))}
 
     <!-- ① YYYY年MM月 活動登錄看板（預設展開） -->
     <details class="accordion card" data-acc="reg" ${isAccOpen("reg")}>
@@ -2099,7 +2206,7 @@ export function renderSettingsTab(container, ctx) {
         <span>① ${ctx.escapeHtml(curYear)}年${ctx.escapeHtml(curMonth)}月 活動登錄看板</span>
       </summary>
       <div class="acc-body">
-        ${renderRegistrationBoard(ctx)}
+        ${renderSafeSection(ctx, "① 活動登錄看板", () => renderRegistrationBoard(ctx))}
       </div>
     </details>
 
@@ -2109,7 +2216,7 @@ export function renderSettingsTab(container, ctx) {
         <span>② 切換卡今日方案</span>
       </summary>
       <div class="acc-body">
-        ${renderSwitchGroupsHtml(ctx)}
+        ${renderSafeSection(ctx, "② 切換卡今日方案", () => renderSwitchGroupsHtml(ctx))}
       </div>
     </details>
 
@@ -2119,7 +2226,7 @@ export function renderSettingsTab(container, ctx) {
         <span>③ 卡片管理（${activeCards.length} 張）</span>
       </summary>
       <div class="acc-body">
-        ${renderCardCentricManagement(ctx)}
+        ${renderSafeSection(ctx, "③ 卡片管理", () => renderCardCentricManagement(ctx))}
       </div>
     </details>
 
@@ -2129,25 +2236,17 @@ export function renderSettingsTab(container, ctx) {
         <span>④ 旅遊專案與外幣匯率</span>
       </summary>
       <div class="acc-body">
+        ${renderSafeSection(ctx, "④ 旅遊專案與外幣匯率", () => `
         <div class="section-title" style="margin-top:0;">
           <span>✈️ 旅遊專案鎖定</span>
         </div>
         <div style="display:flex;gap:6px;align-items:center;margin-bottom:8px;">
-          <select id="settings-travel-lock" name="settings_travel_lock" aria-label="鎖定旅遊專案" class="select select-sm" style="flex:1;">
-            <option value="">（不鎖定／一般日常記帳）</option>
-            ${activeProjects
-              .map(
-                (p) =>
-                  `<option value="${ctx.escapeHtml(p.project_id)}" ${
-                    travelLock.enabled && travelLock.project_id === p.project_id
-                      ? "selected"
-                      : ""
-                  }>${ctx.escapeHtml(p.name)}（${ctx.escapeHtml(
-                    p.default_currency
-                  )}）</option>`
-              )
-              .join("")}
-          </select>
+          <button type="button" id="btn-settings-travel-lock" class="picker-trigger picker-trigger-sm" style="flex:1;" data-value="${ctx.escapeHtml(
+            travelLockPid
+          )}">
+            <span>${ctx.escapeHtml(travelLockLabel)}</span>
+            <span class="picker-caret">▾</span>
+          </button>
           <button type="button" class="btn btn-xs btn-primary" id="btn-save-travel-lock">套用鎖定</button>
           ${
             travelLock.enabled
@@ -2161,17 +2260,11 @@ export function renderSettingsTab(container, ctx) {
             <input id="new-proj-name" name="new_proj_name" type="text" class="input input-sm" placeholder="例：2030復活島" />
           </div>
           <div class="field">
-            <label for="new-proj-cur">預設外幣</label>
-            <select id="new-proj-cur" name="new_proj_cur" class="select select-sm">
-              ${CURRENCIES.filter((c) => c !== "TWD")
-                .map(
-                  (c) =>
-                    `<option value="${c}">${ctx.escapeHtml(
-                      getCurrencyLabel(c)
-                    )}</option>`
-                )
-                .join("")}
-            </select>
+            <span>預設外幣</span>
+            <button type="button" id="btn-new-proj-cur" class="picker-trigger picker-trigger-sm">
+              <span>${ctx.escapeHtml(getCurrencyLabel(settingsState.newProjCur))}</span>
+              <span class="picker-caret">▾</span>
+            </button>
           </div>
         </div>
         <div class="btn-row-right">
@@ -2211,6 +2304,7 @@ export function renderSettingsTab(container, ctx) {
         <div class="btn-row-right" style="margin-top:8px;">
           <button type="button" class="btn btn-primary btn-xs" id="btn-save-fx">儲存參考匯率</button>
         </div>
+        `)}
       </div>
     </details>
 
@@ -2220,6 +2314,7 @@ export function renderSettingsTab(container, ctx) {
         <span>⑤ 電子票證管理（${activeTickets.filter((t) => t.is_enabled).length}/${activeTickets.length} 已啟用）</span>
       </summary>
       <div class="acc-body">
+        ${renderSafeSection(ctx, "⑤ 電子票證管理", () => `
         ${
           activeTickets.length === 0
             ? `<div class="muted">尚無有效電子票證。</div>`
@@ -2335,6 +2430,7 @@ export function renderSettingsTab(container, ctx) {
             }).join("")}
           </div>
         </details>
+        `)}
       </div>
     </details>
 
@@ -2344,6 +2440,7 @@ export function renderSettingsTab(container, ctx) {
         <span>⑥ 台灣國定假日與補班日</span>
       </summary>
       <div class="acc-body">
+        ${renderSafeSection(ctx, "⑥ 台灣國定假日與補班日", () => `
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
           <span class="muted">供假日回饋規則判定使用</span>
           ${
@@ -2356,17 +2453,11 @@ export function renderSettingsTab(container, ctx) {
         </div>
         <div class="form-row-2" style="align-items:end;">
           <div class="field">
-            <label for="cal-year-select">檢視／編輯年份</label>
-            <select id="cal-year-select" name="cal_year_select" class="select select-sm">
-              ${calYears
-                .map(
-                  (y) =>
-                    `<option value="${ctx.escapeHtml(y)}" ${
-                      settingsState.calYear === y ? "selected" : ""
-                    }>${ctx.escapeHtml(y)} 年</option>`
-                )
-                .join("")}
-            </select>
+            <span>檢視／編輯年份</span>
+            <button type="button" id="btn-cal-year-pick" class="picker-trigger picker-trigger-sm">
+              <span>${ctx.escapeHtml(settingsState.calYear)} 年</span>
+              <span class="picker-caret">▾</span>
+            </button>
           </div>
           <div style="display:flex;gap:4px;align-items:end;">
             <div class="field" style="flex:1;">
@@ -2393,6 +2484,7 @@ export function renderSettingsTab(container, ctx) {
             settingsState.calYear
           )} 年行事曆</button>
         </div>
+        `)}
       </div>
     </details>
 
@@ -2402,6 +2494,7 @@ export function renderSettingsTab(container, ctx) {
         <span>⑦ 過渡用帳戶（${passthroughs.length} 個）</span>
       </summary>
       <div class="acc-body">
+        ${renderSafeSection(ctx, "⑦ 過渡用帳戶", () => `
         <div style="display:flex;gap:6px;align-items:end;">
           <div class="field" style="flex:1;">
             <label for="new-pt-name">新增過渡帳戶名稱</label>
@@ -2424,6 +2517,7 @@ export function renderSettingsTab(container, ctx) {
                 )
                 .join("")
         }
+        `)}
       </div>
     </details>
 
@@ -2435,6 +2529,7 @@ export function renderSettingsTab(container, ctx) {
   )}萬）</span>
       </summary>
       <div class="acc-body">
+        ${renderSafeSection(ctx, "⑧ 信用卡額度", () => `
         <div class="btn-row-right" style="margin-bottom:6px;">
           <button type="button" class="btn btn-xs btn-soft" id="btn-add-bank-modal">+ 新增銀行</button>
         </div>
@@ -2487,6 +2582,7 @@ export function renderSettingsTab(container, ctx) {
               </details>`
             : ""
         }
+        `)}
       </div>
     </details>
 
@@ -2496,6 +2592,7 @@ export function renderSettingsTab(container, ctx) {
         <span>⑨ 匯入／備份與系統資訊（DB v${ctx.db?.version || "--"}）</span>
       </summary>
       <div class="acc-body">
+        ${renderSafeSection(ctx, "⑨ 匯入／備份與系統資訊", () => `
         <div class="sys-summary-bar">
           <div>銀行 ${counts.banks ?? 0}｜卡片 ${counts.cards ?? 0}｜規則 ${
     counts.rules ?? 0
@@ -2529,6 +2626,7 @@ export function renderSettingsTab(container, ctx) {
           <span>Seed 遷移稽核（${reviewCount} 待複核 / ${warnCount} 警示）</span>
         </div>
         ${renderMigrationReportHtml(ctx, report, importedAt)}
+        `)}
       </div>
     </details>
   `;
@@ -2568,42 +2666,81 @@ export function renderSettingsTab(container, ctx) {
   });
 
   // ② Switch Group
-  container.querySelectorAll("[data-switch-group]").forEach((sel) => {
-    sel.addEventListener("change", async (e) => {
-      const key = sel.getAttribute("data-switch-group");
-      const mode = sel.getAttribute("data-switch-mode");
-      const nextMap = { ...(ctx.appState.active_switch_plans || {}) };
-      if (e.target.value) nextMap[key] = e.target.value;
-      else delete nextMap[key];
-      await setAppState(ctx.db, "active_switch_plans", nextMap);
+  container.querySelectorAll("[data-switch-group-btn]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const key = btn.getAttribute("data-switch-group-btn");
+      const mode = btn.getAttribute("data-switch-mode");
+      const current = btn.getAttribute("data-current") || "";
+      const matchingCards = Object.values(ctx.cardsById).filter(
+        (c) =>
+          c &&
+          c.status === "active" &&
+          c.is_switchable &&
+          (c.switch_group_id || c.card_id) === key
+      );
+      const grp = { key, cards: matchingCards };
+      const { options } = getSwitchGroupMeta(ctx, grp);
+      const seriesLabel = ctx.getSwitchGroupDisplayName(key, matchingCards);
+      ctx.openPickerModal({
+        title: `${seriesLabel} 方案`,
+        options: [{ value: "", label: "（未指定方案）" }, ...options],
+        selectedValue: current,
+        onSelect: async (val) => {
+          const nextMap = { ...(ctx.appState.active_switch_plans || {}) };
+          if (val) nextMap[key] = val;
+          else delete nextMap[key];
+          await setAppState(ctx.db, "active_switch_plans", nextMap);
 
-      if (mode === "tier") {
-        const matchingCards = Object.values(ctx.cardsById).filter(
-          (c) => c && (c.switch_group_id || c.card_id) === key
-        );
-        if (matchingCards.length > 0) {
-          await bulkPut(
-            ctx.db,
-            "cards",
-            matchingCards.map((c) => ({
-              ...c,
-              card_tier_level: e.target.value || c.card_tier_level,
-              updated_at: new Date().toISOString(),
-            }))
-          );
-        }
-      }
+          if (mode === "tier" && matchingCards.length > 0) {
+            await bulkPut(
+              ctx.db,
+              "cards",
+              matchingCards.map((c) => ({
+                ...c,
+                card_tier_level: val || c.card_tier_level,
+                updated_at: new Date().toISOString(),
+              }))
+            );
+          }
 
-      await ctx.reloadState();
-      ctx.showToast("已更新切換卡當前選定方案");
+          await ctx.reloadState();
+          ctx.renderActiveTab();
+          ctx.showToast("已更新切換卡當前選定方案");
+        },
+      });
     });
   });
 
   // ③ Travel Project Lock, Projects & FX Rates
+  const travelLockBtn = container.querySelector("#btn-settings-travel-lock");
+  travelLockBtn?.addEventListener("click", () => {
+    const curVal = travelLockBtn.getAttribute("data-value") || "";
+    const opts = [
+      { value: "", label: "（不鎖定／一般日常記帳）" },
+      ...activeProjects.map((p) => ({
+        value: p.project_id,
+        label: `${p.name}（${p.default_currency}）`,
+      })),
+    ];
+    ctx.openPickerModal({
+      title: "選擇旅遊專案",
+      options: opts,
+      selectedValue: curVal,
+      onSelect: (val, opt) => {
+        travelLockBtn.setAttribute("data-value", val);
+        const span = travelLockBtn.querySelector("span");
+        if (span) span.textContent = opt?.label || "（不鎖定／一般日常記帳）";
+      },
+    });
+  });
+
   container
     .querySelector("#btn-save-travel-lock")
     ?.addEventListener("click", async () => {
-      const pid = container.querySelector("#settings-travel-lock")?.value || "";
+      const pid =
+        container
+          .querySelector("#btn-settings-travel-lock")
+          ?.getAttribute("data-value") || "";
       await setAppState(ctx.db, "travel_project_lock", {
         enabled: Boolean(pid),
         project_id: pid,
@@ -2625,11 +2762,29 @@ export function renderSettingsTab(container, ctx) {
       ctx.showToast("已解除旅遊專案鎖定");
     });
 
+  const newProjCurBtn = container.querySelector("#btn-new-proj-cur");
+  newProjCurBtn?.addEventListener("click", () => {
+    const curOpts = foreignCurrencies.map((c) => ({
+      value: c,
+      label: getCurrencyLabel(c),
+    }));
+    ctx.openPickerModal({
+      title: "選擇預設外幣",
+      options: curOpts,
+      selectedValue: settingsState.newProjCur,
+      onSelect: (val, opt) => {
+        settingsState.newProjCur = val;
+        const span = newProjCurBtn.querySelector("span");
+        if (span) span.textContent = opt?.label || val;
+      },
+    });
+  });
+
   container
     .querySelector("#btn-add-project")
     ?.addEventListener("click", async () => {
       const name = container.querySelector("#new-proj-name")?.value?.trim();
-      const cur = container.querySelector("#new-proj-cur")?.value || "JPY";
+      const cur = settingsState.newProjCur || "JPY";
       if (!name) {
         ctx.showToast("請輸入專案名稱");
         return;
@@ -2757,10 +2912,17 @@ export function renderSettingsTab(container, ctx) {
 
   // ⑤ TW Calendar Overrides
   container
-    .querySelector("#cal-year-select")
-    ?.addEventListener("change", (e) => {
-      settingsState.calYear = e.target.value;
-      ctx.renderActiveTab();
+    .querySelector("#btn-cal-year-pick")
+    ?.addEventListener("click", () => {
+      ctx.openPickerModal({
+        title: "檢視／編輯年份",
+        options: calYears.map((y) => ({ value: y, label: `${y} 年` })),
+        selectedValue: settingsState.calYear,
+        onSelect: (val) => {
+          settingsState.calYear = val;
+          ctx.renderActiveTab();
+        },
+      });
     });
 
   container

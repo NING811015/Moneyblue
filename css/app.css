@@ -1325,7 +1325,7 @@ details.accordion[open] > summary.acc-summary::after {
 
 .form-row-search-amt {
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  grid-template-columns: 1fr 1fr;
   gap: 10px;
 }
 
@@ -1426,13 +1426,276 @@ details.accordion[open] > summary.acc-summary::after {
   }
 }
 
+/* Custom Compact Picker Modal (2nd-layer stack) */
+.picker-backdrop {
+  z-index: 80;
+}
+.picker-box {
+  max-width: 440px;
+  max-height: 78vh;
+}
+.picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.picker-group-head {
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--accent-hover);
+  padding: 8px 6px 3px;
+  border-bottom: 1px solid var(--border);
+  margin-top: 2px;
+}
+.picker-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.picker-item:hover {
+  background: var(--surface-2);
+}
+.picker-item.active {
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+  font-weight: 700;
+}
+.picker-item-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.picker-item-sub {
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 400;
+}
+.picker-check {
+  color: var(--accent);
+  font-weight: 800;
+  flex-shrink: 0;
+}
+.picker-trigger {
+  width: 100%;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.picker-trigger:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+  background: var(--surface-2);
+}
+.picker-trigger-sm {
+  min-height: 32px;
+  padding: 4px 8px;
+  font-size: 12px;
+  border-radius: 8px;
+}
+
+/* Tab 1 Single-Column Entry Hierarchy */
+.req-star {
+  color: var(--danger);
+  font-weight: 800;
+}
+.entry-merchant-input {
+  width: 100%;
+  font-size: 17px;
+  font-weight: 600;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--text);
+}
+.currency-pill-btn {
+  border: 1px solid #BAE6FD;
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+  border-radius: 999px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.currency-pill-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.entry-list-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.entry-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.entry-row:last-child {
+  padding-bottom: 0;
+  border-bottom: none;
+}
+.cat-double-line {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  line-height: 1.2;
+}
+.cat-major {
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.cat-sub {
+  font-size: 13px;
+  color: var(--text);
+  font-weight: 700;
+}
+
+/* Daily-Grouped 4-Line Transaction List */
+.tx-day-group {
+  margin-bottom: 10px;
+}
+.tx-day-group:last-child {
+  margin-bottom: 0;
+}
+.tx-day-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  background: var(--surface-2);
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+  margin-bottom: 4px;
+}
+.tx-day-subtotals {
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.tx-item {
+  padding: 8px 4px;
+  border-bottom: 1px solid var(--border);
+}
+.tx-item:last-child {
+  border-bottom: none;
+}
+.tx-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.tx-merchant {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tx-amt-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.tx-amt {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.tx-amt-refund {
+  color: var(--ok);
+}
+.tx-row-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.tx-note-line {
+  font-size: 11px;
+  font-style: italic;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.tx-pills-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+/* Tab 3 Compact Autopay Total Badge */
+.autopay-group-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+}
+.autopay-group-summary::-webkit-details-marker {
+  display: none;
+}
+.autopay-badges-right {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+}
+.currency-badge-sm {
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+  border: 1px solid #BAE6FD;
+  border-radius: 6px;
+  padding: 2px 6px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
 /* Toast */
 .toast {
   position: fixed;
   left: 50%;
   bottom: calc(var(--nav-h) + env(safe-area-inset-bottom) + 12px);
   transform: translateX(-50%);
-  z-index: 70;
+  z-index: 95;
   max-width: calc(100vw - 24px);
   padding: 8px 13px;
   border-radius: 10px;

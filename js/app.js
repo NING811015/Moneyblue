@@ -584,6 +584,125 @@ const ctx = {
   closeModal() {
     $("modal-backdrop")?.classList.add("hidden");
   },
+
+  /**
+   * Opens a compact single-column Custom Picker Modal in a dedicated 2nd overlay
+   * layer (#picker-backdrop) so parent modals remain open underneath.
+   * Shows a search filter automatically when `options.length > 10`.
+   */
+  openPickerModal({ title = "選擇項目", options = [], selectedValue = "", onSelect } = {}) {
+    const backdrop = $("picker-backdrop");
+    const titleEl = $("picker-title");
+    const bodyEl = $("picker-body");
+    if (!backdrop || !titleEl || !bodyEl) return;
+
+    titleEl.textContent = title;
+    const normalized = (options || []).map((opt) =>
+      typeof opt === "string"
+        ? { value: opt, label: opt, sublabel: "", group: "" }
+        : {
+            value: opt.value ?? "",
+            label: opt.label ?? String(opt.value ?? ""),
+            sublabel: opt.sublabel || "",
+            group: opt.group || "",
+          }
+    );
+    const showSearch = normalized.length > 10;
+
+    const renderList = (kw = "") => {
+      const q = kw.trim().toLowerCase();
+      const filtered = q
+        ? normalized.filter(
+            (o) =>
+              String(o.label).toLowerCase().includes(q) ||
+              String(o.sublabel).toLowerCase().includes(q) ||
+              String(o.group).toLowerCase().includes(q)
+          )
+        : normalized;
+
+      if (filtered.length === 0) {
+        return `<div class="muted" style="padding:12px 4px;">無符合選項。</div>`;
+      }
+
+      let lastGroup = "__INIT__";
+      return filtered
+        .map((opt, idx) => {
+          let groupHdr = "";
+          if (opt.group && opt.group !== lastGroup) {
+            lastGroup = opt.group;
+            groupHdr = `<div class="picker-group-head">${escapeHtml(opt.group)}</div>`;
+          }
+          const isSelected = String(opt.value) === String(selectedValue ?? "");
+          return `${groupHdr}<button type="button" class="picker-item ${
+            isSelected ? "active" : ""
+          }" data-picker-idx="${idx}">
+            <span class="picker-item-main">
+              <span class="picker-item-label">${escapeHtml(opt.label)}</span>
+              ${
+                opt.sublabel
+                  ? `<span class="picker-item-sub">${escapeHtml(opt.sublabel)}</span>`
+                  : ""
+              }
+            </span>
+            ${isSelected ? '<span class="picker-check">✓</span>' : ""}
+          </button>`;
+        })
+        .join("");
+    };
+
+    bodyEl.innerHTML = `
+      ${
+        showSearch
+          ? `<div class="field" style="margin-bottom:8px;">
+              <input id="picker-search" name="picker_search" type="search" aria-label="搜尋選項" class="input input-sm" placeholder="輸入關鍵字篩選…" />
+            </div>`
+          : ""
+      }
+      <div id="picker-list-wrap" class="picker-list">${renderList("")}</div>
+    `;
+
+    const bindItems = (visibleOpts) => {
+      bodyEl.querySelectorAll("[data-picker-idx]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const idx = Number(btn.getAttribute("data-picker-idx"));
+          const chosen = visibleOpts[idx];
+          if (!chosen) return;
+          ctx.closePickerModal();
+          if (typeof onSelect === "function") {
+            onSelect(chosen.value, chosen);
+          }
+        });
+      });
+    };
+
+    bindItems(normalized);
+    const searchEl = bodyEl.querySelector("#picker-search");
+    if (searchEl) {
+      searchEl.addEventListener("input", (e) => {
+        const q = e.target.value.trim().toLowerCase();
+        const filtered = q
+          ? normalized.filter(
+              (o) =>
+                String(o.label).toLowerCase().includes(q) ||
+                String(o.sublabel).toLowerCase().includes(q) ||
+                String(o.group).toLowerCase().includes(q)
+            )
+          : normalized;
+        const wrap = bodyEl.querySelector("#picker-list-wrap");
+        if (wrap) {
+          wrap.innerHTML = renderList(e.target.value);
+          bindItems(filtered);
+        }
+      });
+      setTimeout(() => searchEl.focus(), 20);
+    }
+
+    backdrop.classList.remove("hidden");
+  },
+
+  closePickerModal() {
+    $("picker-backdrop")?.classList.add("hidden");
+  },
 };
 
 function setupShellListeners() {
@@ -596,6 +715,11 @@ function setupShellListeners() {
   $("modal-close")?.addEventListener("click", () => ctx.closeModal());
   $("modal-backdrop")?.addEventListener("click", (e) => {
     if (e.target === $("modal-backdrop")) ctx.closeModal();
+  });
+
+  $("picker-close")?.addEventListener("click", () => ctx.closePickerModal());
+  $("picker-backdrop")?.addEventListener("click", (e) => {
+    if (e.target === $("picker-backdrop")) ctx.closePickerModal();
   });
 
   $("btn-sw-reload")?.addEventListener("click", () => {
