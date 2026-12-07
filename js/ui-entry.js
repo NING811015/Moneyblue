@@ -1,9 +1,11 @@
 import {
   CURRENCIES,
   DEFAULT_TX_CATEGORIES,
+  MOBILE_PAYMENT_CHANNELS,
   formatCurrencyAmount,
   getCurrencyLabel,
   getCurrencySymbol,
+  sortTicketsByBrandAndName,
   sortTxCategoriesMap,
 } from "./constants.js";
 import { put, setAppState, updateInstallmentRecords } from "./db.js";
@@ -368,13 +370,17 @@ function getOrderedInstruments(ctx) {
 }
 
 function getEnabledTickets(ctx) {
-  return Object.values(ctx.subAccountsById).filter(
+  const list = Object.values(ctx.subAccountsById).filter(
     (s) =>
       s &&
       s.type === "e_ticket" &&
       s.status !== "closed" &&
       Boolean(s.is_enabled)
   );
+  const brandOrdered = sortTicketsByBrandAndName(list, ctx.ticketBrandOrder);
+  const pinned = brandOrdered.filter((t) => Boolean(t.is_pinned));
+  const unpinned = brandOrdered.filter((t) => !t.is_pinned);
+  return [...pinned, ...unpinned];
 }
 
 function formatTicketBalanceLabel(ctx, ticket) {
@@ -651,7 +657,6 @@ function openCalculatorModal(ctx) {
 
 function openInstrumentModal(ctx) {
   const ordered = getOrderedInstruments(ctx);
-  const enabledTickets = getEnabledTickets(ctx);
   const sortMode = ctx.appState.quick_rail_sort || "recent";
 
   const renderPickerList = (kw = "") => {
@@ -670,9 +675,6 @@ function openInstrumentModal(ctx) {
         String(sName).toLowerCase().includes(q)
       );
     });
-    const filteredTickets = enabledTickets.filter(
-      (t) => !q || String(t.name).toLowerCase().includes(q)
-    );
 
     return {
       optionMap,
@@ -710,24 +712,6 @@ function openInstrumentModal(ctx) {
           })
           .join("")}
       </div>
-      ${
-        filteredTickets.length > 0
-          ? `
-        <div class="section-title"><span>已啟用電子票證（${filteredTickets.length}）</span></div>
-        <div class="inst-picker-list" style="margin-top:4px;">
-          ${filteredTickets
-            .map((t) => {
-              const balLabel = formatTicketBalanceLabel(ctx, t);
-              return `<button type="button" class="inst-picker-row" data-pick-ticket="${ctx.escapeHtml(
-                t.sub_account_id
-              )}"><span>🎫 ${ctx.escapeHtml(t.name)}</span><span class="muted">${ctx.escapeHtml(
-                balLabel
-              )}</span></button>`;
-            })
-            .join("")}
-        </div>`
-          : ""
-      }
     `,
     };
   };
@@ -781,15 +765,6 @@ function openInstrumentModal(ctx) {
           ctx.closeModal();
           ctx.renderActiveTab();
         });
-        bodyEl.querySelectorAll("[data-pick-ticket]").forEach((btn) => {
-          btn.addEventListener("click", () => {
-            entryState.mode = "ticket";
-            entryState.currency = "TWD";
-            entryState.selectedTicketId = btn.getAttribute("data-pick-ticket");
-            ctx.closeModal();
-            ctx.renderActiveTab();
-          });
-        });
       };
 
       bindPicks(initialList.optionMap);
@@ -815,11 +790,19 @@ function handleRefundTransaction(ctx, tx) {
   const showNoFxBackWarn = Boolean(
     isFxOrOverseas && card && card.fx_refund_fee_back === false
   );
+  const hasLinkedPlan = (ctx.rawStores?.installment_plans || []).some(
+    (p) => p && p.tx_id === tx.tx_id && p.status !== "cancelled"
+  );
   const defaultNote = tx.merchant ? `刷退：${tx.merchant}` : "消費刷退";
 
   ctx.openModal({
     title: "登記實際刷退／退款",
     bodyHtml: `
+      ${
+        hasLinkedPlan
+          ? `<div class="muted" style="font-size:12px;margin-bottom:6px;">如整筆取消請改作廢</div>`
+          : ""
+      }
       ${
         showNoFxBackWarn
           ? `<div class="callout callout-warn" style="margin-top:0;margin-bottom:8px;">
@@ -1133,79 +1116,38 @@ export function openTxActionModal(ctx, tx) {
     tx.transaction_kind !== "ticket_topup" &&
     tx.transaction_kind !== "adjustment" &&
     tx.transaction_kind !== "refund";
-  const canRefund =
-    tx.transaction_kind === "purchase" ||
-    tx.transaction_kind === "bill_settlement";
-  const hasLinkedPlan = (ctx.rawStores.installment_plans || []).some(
-    (p) => p && p.tx_id === tx.tx_id && p.status !== "cancelled"
-  );
-  const canShift = Boolean(
-    !hasLinkedPlan &&
-      tx.card_id &&
-      ctx.cardsById[tx.card_id]?.card_type === "credit" &&
-      (tx.transaction_kind === "purchase" ||
-        tx.transaction_kind === "bill_settlement")
-  );
 
-  ctx.openModal({
-    title: "交易操作",
-    bodyHtml: `
-      <div class="callout callout-info" style="margin-top:0;">
-        <strong>${ctx.escapeHtml(instName)}</strong>${
-          tx.card_variant_currency
-            ? ` <span class="pill pill-accent">${ctx.escapeHtml(
-                getCurrencyLabel(tx.card_variant_currency)
-              )}</span>`
-            : ""
-        }
-        <div>金額：${ctx.escapeHtml(
-          formatCurrencyAmount(tx.amount, tx.currency)
-        )}｜日期：${ctx.escapeHtml(tx.transaction_date)}</div>
-        ${
-          tx.merchant || tx.note
-            ? `<div class="muted">${ctx.escapeHtml(
-                [tx.merchant, tx.note].filter(Boolean).join(" · ")
-              )}</div>`
-            : ""
-        }
-      </div>
-      <div class="muted" style="margin-top:8px;">作廢：撤銷誤記；刷退：記錄實際退款。</div>
-    `,
-    actions: [
-      {
-        label: "作廢",
-        className: "btn btn-danger",
-        onClick: () => handleDeleteTransaction(ctx, tx),
-      },
-      ...(canRefund
-        ? [
-            {
-              label: "刷退",
-              className: "btn btn-soft",
-              onClick: () => handleRefundTransaction(ctx, tx),
-            },
-          ]
-        : []),
-      ...(canShift
-        ? [
-            {
-              label: "移至下期",
-              className: "btn",
-              onClick: () => shiftTxToNextCycle(ctx, tx),
-            },
-          ]
-        : []),
-      ...(canEdit
-        ? [
-            {
-              label: "編輯",
-              className: "btn btn-primary",
-              onClick: () => handleEditTransaction(ctx, tx),
-            },
-          ]
-        : []),
-    ],
-  });
+  if (!canEdit) {
+    ctx.openModal({
+      title: "交易明細",
+      bodyHtml: `
+        <div class="edit-tx-subtitle">${ctx.escapeHtml(instName)}</div>
+        <div class="callout callout-info" style="margin-top:0;">
+          <div>金額：<strong>${ctx.escapeHtml(
+            formatCurrencyAmount(tx.amount, tx.currency)
+          )}</strong>｜日期：${ctx.escapeHtml(tx.transaction_date)}</div>
+          ${
+            tx.merchant || tx.note
+              ? `<div class="muted" style="margin-top:4px;">${ctx.escapeHtml(
+                  [tx.merchant, tx.note].filter(Boolean).join(" · ")
+                )}</div>`
+              : ""
+          }
+        </div>
+      `,
+      actions: [
+        {
+          label: "作廢",
+          className: "btn btn-danger modal-act-left",
+          onClick: () => handleDeleteTransaction(ctx, tx),
+        },
+        { label: "關閉", className: "btn", onClick: () => ctx.closeModal() },
+      ],
+    });
+    return;
+  }
+
+  handleEditTransaction(ctx, tx);
 }
 
 async function handleDeleteTransaction(ctx, tx) {
@@ -1260,67 +1202,139 @@ async function handleDeleteTransaction(ctx, tx) {
 }
 
 function handleEditTransaction(ctx, tx) {
-  const relatedPlan = ctx.rawStores.installment_plans.find(
+  const relatedPlan = (ctx.rawStores.installment_plans || []).find(
     (p) => p && p.tx_id === tx.tx_id && p.status !== "cancelled"
   );
-  if (
-    tx.payment_instrument_type === "e_ticket" ||
-    tx.transaction_kind === "ticket_topup"
-  ) {
-    ctx.showToast("電子票證含自動加值連動批次，請先作廢後重新記帳");
-    return;
-  }
-  if (tx.transaction_kind === "adjustment") {
-    ctx.showToast("餘額校正分錄請作廢或於帳單頁重新校正");
-    return;
-  }
+  const instName = ctx.cardsById[tx.card_id]
+    ? `${ctx.formatCardWithBank(tx.card_id)}${
+        tx.card_variant_currency ? ` (${tx.card_variant_currency})` : ""
+      }`
+    : ctx.subAccountsById[tx.account_id]?.name || "現金";
+  const subtitleText = relatedPlan
+    ? `${instName} · 分期 ${relatedPlan.periods}期`
+    : instName;
+  const hasCardChannelFields = Boolean(
+    tx.card_id &&
+      (tx.transaction_kind === "purchase" ||
+        tx.transaction_kind === "bill_settlement")
+  );
+  const canRefund =
+    tx.transaction_kind === "purchase" ||
+    tx.transaction_kind === "bill_settlement";
+  const canShift = Boolean(
+    !relatedPlan &&
+      tx.card_id &&
+      ctx.cardsById[tx.card_id]?.card_type === "credit" &&
+      (tx.transaction_kind === "purchase" ||
+        tx.transaction_kind === "bill_settlement")
+  );
+
   let editedCategory = tx.expense_category || getDefaultExpenseCategory(ctx);
+  let editedChannelMode = tx.channel_mode === "online" ? "online" : "physical";
+  let editedOverseasAcq = Boolean(tx.is_overseas_acquirer);
+  let editedPaymentChannel = tx.payment_channel || "實體卡";
+
+  const activeEditMode3 =
+    editedChannelMode === "online"
+      ? editedOverseasAcq
+        ? "online_overseas"
+        : "online"
+      : "physical";
+
+  const payChannelPickerOpts = [
+    { value: "實體卡", label: "實體卡" },
+    ...MOBILE_PAYMENT_CHANNELS.map((ch) => ({ value: ch, label: ch })),
+  ];
 
   ctx.openModal({
-    title: "編輯交易紀錄",
+    title: "編輯交易",
     bodyHtml: `
-      ${
-        relatedPlan
-          ? '<div class="callout callout-warn" style="margin-bottom:8px;">此交易關聯分期計畫，金額已鎖定。</div>'
-          : ""
-      }
+      <div class="edit-tx-subtitle">${ctx.escapeHtml(subtitleText)}</div>
       <div class="form-row-2">
         <div class="field">
-          <label for="edit-amount">金額 (${ctx.escapeHtml(tx.currency)})</label>
-          <input id="edit-amount" name="edit_amount" type="number" step="any" class="input" value="${
-            tx.amount
-          }" ${relatedPlan ? "disabled" : ""} />
+          <label for="edit-amount">${
+            relatedPlan
+              ? "金額 (分期鎖定)"
+              : `金額 (${ctx.escapeHtml(tx.currency)})`
+          }</label>
+          <input id="edit-amount" name="edit_amount" type="number" step="any" class="input input-sm ${
+            relatedPlan ? "input-locked" : ""
+          }" value="${tx.amount}" ${relatedPlan ? "disabled" : ""} />
         </div>
         <div class="field">
           <span class="field-label">消費分類</span>
-          <button type="button" id="btn-edit-category" class="picker-trigger">
+          <button type="button" id="btn-edit-category" class="picker-trigger picker-trigger-sm">
             <span id="edit-category-label">${ctx.escapeHtml(editedCategory)}</span>
             <span class="muted">▾</span>
           </button>
         </div>
         <div class="field">
           <label for="edit-date">消費日</label>
-          <input id="edit-date" name="edit_date" type="date" class="input" value="${ctx.escapeHtml(
+          <input id="edit-date" name="edit_date" type="date" class="input input-sm" value="${ctx.escapeHtml(
             tx.transaction_date
           )}" />
         </div>
         <div class="field">
           <label for="edit-posted">入帳日（選填）</label>
-          <input id="edit-posted" name="edit_posted" type="date" class="input" value="${ctx.escapeHtml(
+          <input id="edit-posted" name="edit_posted" type="date" class="input input-sm" value="${ctx.escapeHtml(
             tx.posted_date || ""
           )}" />
         </div>
         <div class="field">
           <label for="edit-merchant">商家名稱</label>
-          <input id="edit-merchant" name="edit_merchant" type="text" class="input" value="${ctx.escapeHtml(
+          <input id="edit-merchant" name="edit_merchant" type="text" class="input input-sm" value="${ctx.escapeHtml(
             tx.merchant || ""
           )}" />
         </div>
         <div class="field">
           <label for="edit-note">備註</label>
-          <input id="edit-note" name="edit_note" type="text" class="input" value="${ctx.escapeHtml(
+          <input id="edit-note" name="edit_note" type="text" class="input input-sm" value="${ctx.escapeHtml(
             tx.note || ""
           )}" />
+        </div>
+      </div>
+      ${
+        hasCardChannelFields
+          ? `<div class="edit-tx-row-ch-pay">
+              <div style="min-width:0;display:flex;flex-direction:column;gap:2px;">
+                <span class="field-label">消費通路</span>
+                <div class="mode-seg edit-tx-channel-seg" role="group" aria-label="編輯消費通路">
+                  <button type="button" class="mode-btn ${
+                    activeEditMode3 === "physical" ? "active" : ""
+                  }" data-edit-ch3="physical">實體</button>
+                  <button type="button" class="mode-btn ${
+                    activeEditMode3 === "online" ? "active" : ""
+                  }" data-edit-ch3="online">線上</button>
+                  <button type="button" class="mode-btn ${
+                    activeEditMode3 === "online_overseas" ? "active" : ""
+                  }" data-edit-ch3="online_overseas">海外收單</button>
+                </div>
+              </div>
+              <div class="field">
+                <span class="field-label">行動支付</span>
+                <button type="button" id="btn-edit-pay-channel" class="picker-trigger picker-trigger-sm">
+                  <span id="edit-pay-channel-label">${ctx.escapeHtml(
+                    editedPaymentChannel
+                  )}</span>
+                  <span class="muted">▾</span>
+                </button>
+              </div>
+            </div>`
+          : ""
+      }
+      <div class="edit-tx-secondary-bar">
+        <button type="button" id="btn-edit-void" class="btn btn-xs btn-danger">作廢</button>
+        <div style="display:flex;align-items:center;gap:6px;">
+          ${
+            canShift
+              ? `<button type="button" id="btn-edit-shift" class="btn btn-xs">移至下期</button>`
+              : ""
+          }
+          ${
+            canRefund
+              ? `<button type="button" id="btn-edit-refund" class="btn btn-xs btn-soft">刷退</button>`
+              : ""
+          }
         </div>
       </div>
     `,
@@ -1332,6 +1346,7 @@ function handleEditTransaction(ctx, tx) {
             title: "選擇消費分類",
             options: getCategoryPickerOptions(ctx),
             selectedValue: editedCategory,
+            layout: "grid4",
             onSelect: (val) => {
               editedCategory = val;
               const lblEl = bodyEl.querySelector("#edit-category-label");
@@ -1339,6 +1354,50 @@ function handleEditTransaction(ctx, tx) {
             },
           });
         });
+
+      bodyEl.querySelectorAll("[data-edit-ch3]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const m = btn.getAttribute("data-edit-ch3");
+          if (m === "online_overseas") {
+            editedChannelMode = "online";
+            editedOverseasAcq = true;
+          } else if (m === "online") {
+            editedChannelMode = "online";
+            editedOverseasAcq = false;
+          } else {
+            editedChannelMode = "physical";
+            editedOverseasAcq = false;
+          }
+          bodyEl.querySelectorAll("[data-edit-ch3]").forEach((b) => {
+            b.classList.toggle("active", b.getAttribute("data-edit-ch3") === m);
+          });
+        });
+      });
+
+      bodyEl
+        .querySelector("#btn-edit-pay-channel")
+        ?.addEventListener("click", () => {
+          ctx.openPickerModal({
+            title: "選擇行動支付",
+            options: payChannelPickerOpts,
+            selectedValue: editedPaymentChannel,
+            onSelect: (val) => {
+              editedPaymentChannel = val || "實體卡";
+              const lblEl = bodyEl.querySelector("#edit-pay-channel-label");
+              if (lblEl) lblEl.textContent = editedPaymentChannel;
+            },
+          });
+        });
+
+      bodyEl
+        .querySelector("#btn-edit-void")
+        ?.addEventListener("click", () => handleDeleteTransaction(ctx, tx));
+      bodyEl
+        .querySelector("#btn-edit-shift")
+        ?.addEventListener("click", () => shiftTxToNextCycle(ctx, tx));
+      bodyEl
+        .querySelector("#btn-edit-refund")
+        ?.addEventListener("click", () => handleRefundTransaction(ctx, tx));
     },
     actions: [
       { label: "取消", className: "btn", onClick: () => ctx.closeModal() },
@@ -1359,6 +1418,15 @@ function handleEditTransaction(ctx, tx) {
               document.getElementById("edit-merchant")?.value?.trim() || null;
             const note =
               document.getElementById("edit-note")?.value?.trim() || null;
+            const nextPaymentChannel = hasCardChannelFields
+              ? editedPaymentChannel
+              : tx.payment_channel || "實體卡";
+            const nextChannelMode = hasCardChannelFields
+              ? editedChannelMode
+              : tx.channel_mode || "physical";
+            const nextOverseasAcq = hasCardChannelFields
+              ? editedOverseasAcq
+              : Boolean(tx.is_overseas_acquirer);
 
             const editCard = tx.card_id ? ctx.cardsById[tx.card_id] || null : null;
             const txsExcludingTarget = (ctx.rawStores.transactions || []).filter(
@@ -1374,9 +1442,9 @@ function handleEditTransaction(ctx, tx) {
                   billingCycleOverride: postedDate
                     ? null
                     : tx.billing_cycle_override || null,
-                  paymentChannel: tx.payment_channel || "實體卡",
-                  channelMode: tx.channel_mode || "physical",
-                  isOverseasAcquirer: Boolean(tx.is_overseas_acquirer),
+                  paymentChannel: nextPaymentChannel,
+                  channelMode: nextChannelMode,
+                  isOverseasAcquirer: nextOverseasAcq,
                   merchant: merchant || "",
                   isInstallment: Boolean(relatedPlan),
                   installmentPeriods: relatedPlan ? Number(relatedPlan.periods) || 1 : 1,
@@ -1400,9 +1468,9 @@ function handleEditTransaction(ctx, tx) {
                     activeSwitchPlanId: editSnap.activeSwitchPlanId,
                     matchedRuleId: editSnap.matchedRuleId,
                     recordedRewardTwd: editSnap.recordedRewardTwd,
-                    paymentChannel: tx.payment_channel || "實體卡",
-                    channelMode: tx.channel_mode || "physical",
-                    isOverseasAcquirer: Boolean(tx.is_overseas_acquirer),
+                    paymentChannel: nextPaymentChannel,
+                    channelMode: nextChannelMode,
+                    isOverseasAcquirer: nextOverseasAcq,
                     paymentInstrumentType: tx.payment_instrument_type || "cash",
                     paymentInstrumentId: tx.payment_instrument_id || null,
                     expenseCategory: category,
@@ -1429,9 +1497,9 @@ function handleEditTransaction(ctx, tx) {
                     activeSwitchPlanId: editSnap.activeSwitchPlanId,
                     matchedRuleId: editSnap.matchedRuleId,
                     recordedRewardTwd: editSnap.recordedRewardTwd,
-                    paymentChannel: tx.payment_channel || "實體卡",
-                    channelMode: tx.channel_mode || "physical",
-                    isOverseasAcquirer: Boolean(tx.is_overseas_acquirer),
+                    paymentChannel: nextPaymentChannel,
+                    channelMode: nextChannelMode,
+                    isOverseasAcquirer: nextOverseasAcq,
                     transactionDate: txDate,
                     postedDate,
                     expenseCategory: category,
@@ -2072,17 +2140,25 @@ export function renderEntryTab(container, ctx) {
             : `
             <div class="entry-row">
               <span class="field-label">電子票證</span>
-              <button type="button" id="btn-ticket-pick" class="picker-trigger" aria-label="選擇電子票證">
-                <span>${ctx.escapeHtml(
-                  selectedTicket
-                    ? `${selectedTicket.name}（${formatTicketBalanceLabel(
-                        ctx,
-                        selectedTicket
-                      )}）`
-                    : "請選擇電子票證"
-                )}</span>
-                <span class="muted">▾</span>
-              </button>
+              <div class="ticket-direct-list" role="listbox" aria-label="選擇電子票證">
+                ${enabledTickets
+                  .map((s) => {
+                    const isSelected = s.sub_account_id === entryState.selectedTicketId;
+                    return `<button type="button" class="ticket-direct-row ${
+                      isSelected ? "active" : ""
+                    }" data-select-ticket="${ctx.escapeHtml(s.sub_account_id)}" role="option" aria-selected="${
+                      isSelected ? "true" : "false"
+                    }">
+                      <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${
+                        s.is_pinned ? "📌 " : ""
+                      }${ctx.escapeHtml(s.name)}</span>
+                      <span class="muted" style="flex-shrink:0;font-size:12px;">${ctx.escapeHtml(
+                        formatTicketBalanceLabel(ctx, s)
+                      )}</span>
+                    </button>`;
+                  })
+                  .join("")}
+              </div>
             </div>
             <div class="entry-row">
               <label class="switch-pill" for="chk-special-ticket">
@@ -2216,6 +2292,7 @@ export function renderEntryTab(container, ctx) {
       title: "選擇消費分類",
       options: getCategoryPickerOptions(ctx),
       selectedValue: entryState.expenseCategory,
+      layout: "grid4",
       onSelect: (val) => {
         entryState.expenseCategory = val;
         ctx.renderActiveTab();
@@ -2344,19 +2421,22 @@ export function renderEntryTab(container, ctx) {
       });
     });
 
-  container.querySelector("#btn-ticket-pick")?.addEventListener("click", () => {
-    ctx.openPickerModal({
-      title: "選擇電子票證",
-      options: enabledTickets.map((s) => ({
-        value: s.sub_account_id,
-        label: s.name,
-        sublabel: formatTicketBalanceLabel(ctx, s),
-      })),
-      selectedValue: entryState.selectedTicketId,
-      onSelect: (val) => {
-        entryState.selectedTicketId = val;
-        ctx.renderActiveTab();
-      },
+  container.querySelectorAll("[data-select-ticket]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const amtEl = container.querySelector("#entry-amount");
+      const mEl = container.querySelector("#entry-merchant");
+      const nEl = container.querySelector("#entry-note");
+      const dEl = container.querySelector("#entry-date");
+      const spEl = container.querySelector("#chk-special-ticket");
+      if (amtEl && amtEl.value !== undefined) entryState.amountStr = amtEl.value;
+      if (mEl && mEl.value !== undefined) entryState.merchant = mEl.value;
+      if (nEl && nEl.value !== undefined) entryState.note = nEl.value;
+      if (dEl && dEl.value) entryState.txDate = dEl.value;
+      if (spEl && spEl.checked !== undefined) {
+        entryState.isSpecialTicketCategory = Boolean(spEl.checked);
+      }
+      entryState.selectedTicketId = btn.getAttribute("data-select-ticket");
+      ctx.renderActiveTab();
     });
   });
   container

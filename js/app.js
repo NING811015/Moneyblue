@@ -665,7 +665,13 @@ const ctx = {
    * layer (#picker-backdrop) so parent modals remain open underneath.
    * Shows a search filter automatically when `options.length > 10`.
    */
-  openPickerModal({ title = "選擇項目", options = [], selectedValue = "", onSelect } = {}) {
+  openPickerModal({
+    title = "選擇項目",
+    options = [],
+    selectedValue = "",
+    layout = "list",
+    onSelect,
+  } = {}) {
     const backdrop = $("picker-backdrop");
     const titleEl = $("picker-title");
     const bodyEl = $("picker-body");
@@ -697,6 +703,36 @@ const ctx = {
 
       if (filtered.length === 0) {
         return `<div class="muted" style="padding:12px 4px;">無符合選項。</div>`;
+      }
+
+      if (layout === "grid4") {
+        const groups = [];
+        let curGrp = null;
+        filtered.forEach((opt, idx) => {
+          const gName = opt.group || "";
+          if (!curGrp || curGrp.name !== gName) {
+            curGrp = { name: gName, items: [] };
+            groups.push(curGrp);
+          }
+          curGrp.items.push({ opt, idx });
+        });
+        return groups
+          .map((g) => {
+            const hdr = g.name
+              ? `<div class="picker-group-head">${escapeHtml(g.name)}</div>`
+              : "";
+            const cells = g.items
+              .map(({ opt, idx }) => {
+                const isSelected =
+                  String(opt.value) === String(selectedValue ?? "");
+                return `<button type="button" class="picker-grid4-item ${
+                  isSelected ? "active" : ""
+                }" data-picker-idx="${idx}">${escapeHtml(opt.label)}</button>`;
+              })
+              .join("");
+            return `${hdr}<div class="picker-grid4">${cells}</div>`;
+          })
+          .join("");
       }
 
       let lastGroup = "__INIT__";
