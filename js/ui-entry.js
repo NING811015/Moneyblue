@@ -1961,9 +1961,7 @@ export function renderEntryTab(container, ctx) {
             class="currency-pill-btn"
             aria-label="選擇消費幣別"
             ${entryState.mode === "ticket" ? "disabled" : ""}
-          >${ctx.escapeHtml(getCurrencySymbol(entryState.currency))} ${ctx.escapeHtml(
-    entryState.currency
-  )} ▾</button>
+          >${ctx.escapeHtml(entryState.currency)} ▾</button>
           <input
             id="entry-amount"
             name="entry_amount"

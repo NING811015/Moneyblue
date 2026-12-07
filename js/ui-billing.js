@@ -661,25 +661,43 @@ export function renderBillingTab(container, ctx) {
                         )}</span>`
                     )
                     .join("");
+                  const hasForeign = Object.entries(
+                    grp.amounts_by_currency || {}
+                  ).some(
+                    ([cur, amt]) => cur !== "TWD" && Math.abs(Number(amt) || 0) > 0
+                  );
+                  const hasSupp =
+                    Number(grp.by_holder_breakdown?.supplementary || 0) > 0;
+                  const subParts = [];
+                  if (hasForeign) {
+                    subParts.push(
+                      `台幣合計約$${ctx.fmtNum(
+                        grp.estimated_total_twd_reference
+                      )}`
+                    );
+                  }
+                  if (hasSupp) {
+                    subParts.push(
+                      `主 NT$${ctx.fmtNum(
+                        grp.by_holder_breakdown.primary
+                      )} · 附 NT$${ctx.fmtNum(
+                        grp.by_holder_breakdown.supplementary
+                      )}`
+                    );
+                  }
                   return `
                     <details class="reg-group">
                       <summary class="autopay-group-summary">
                         <div style="min-width:0;">
                           <strong>${ctx.escapeHtml(groupDisplayName)}</strong>
                           <span class="muted">▾</span>
-                          <div class="muted" style="font-size:11px;">
-                            台幣合計約$${ctx.fmtNum(
-                              grp.estimated_total_twd_reference
-                            )}${
-                              grp.by_holder_breakdown.supplementary > 0
-                                ? ` ｜ 主 NT$${ctx.fmtNum(
-                                    grp.by_holder_breakdown.primary
-                                  )} · 附 NT$${ctx.fmtNum(
-                                    grp.by_holder_breakdown.supplementary
-                                  )}`
-                                : ""
-                            }
-                          </div>
+                          ${
+                            subParts.length > 0
+                              ? `<div class="muted" style="font-size:11px;">${subParts.join(
+                                  " ｜ "
+                                )}</div>`
+                              : ""
+                          }
                         </div>
                         <div class="autopay-badges-right">${currencyBadges}</div>
                       </summary>
@@ -1108,13 +1126,15 @@ export function renderBillingTab(container, ctx) {
     billingState.subTab === "records" ? renderRecordsSubtabHtml(ctx, today) : null;
 
   container.innerHTML = `
-    <div class="subtab-bar" role="tablist">
-      <button type="button" class="subtab-btn ${
-        billingState.subTab === "records" ? "active" : ""
-      }" data-bill-subtab="records">消費明細</button>
-      <button type="button" class="subtab-btn ${
-        billingState.subTab === "rewards" ? "active" : ""
-      }" data-bill-subtab="rewards">回饋狀況</button>
+    <div class="billing-subtab-sticky">
+      <div class="subtab-bar" role="tablist">
+        <button type="button" class="subtab-btn ${
+          billingState.subTab === "records" ? "active" : ""
+        }" data-bill-subtab="records">消費明細</button>
+        <button type="button" class="subtab-btn ${
+          billingState.subTab === "rewards" ? "active" : ""
+        }" data-bill-subtab="rewards">回饋狀況</button>
+      </div>
     </div>
     ${billingState.subTab === "records" ? recView.html : rewardsSubtabHtml}
   `;

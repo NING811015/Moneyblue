@@ -1370,12 +1370,20 @@ details.accordion[open] > summary.acc-summary::after {
   gap: 10px;
 }
 
+.billing-subtab-sticky {
+  position: sticky;
+  top: 42px;
+  z-index: 15;
+  background: var(--bg);
+  margin: -8px -10px 8px;
+  padding: 8px 10px 6px;
+}
 .subtab-bar {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
-  gap: 6px;
-  margin-bottom: 12px;
-  padding: 4px;
+  gap: 4px;
+  margin-bottom: 0;
+  padding: 3px;
   border-radius: 10px;
   background: var(--surface-2);
   border: 1px solid var(--border);
@@ -1383,17 +1391,18 @@ details.accordion[open] > summary.acc-summary::after {
 .subtab-btn {
   border: none;
   background: transparent;
-  padding: 8px 10px;
-  border-radius: 8px;
+  padding: 6px 4px;
+  border-radius: 7px;
   font-weight: 700;
-  font-size: 13px;
+  font-size: 12px;
   color: var(--muted);
   cursor: pointer;
+  white-space: nowrap;
 }
 .subtab-btn.active {
   background: var(--surface);
   color: var(--accent);
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+  box-shadow: var(--shadow-sm);
 }
 
 .decide-autotopup-box {
@@ -1866,6 +1875,24 @@ input.entry-merchant-input:focus {
   justify-content: center;
   padding: 0 4px;
 }
+#tab-decide > .card .form-row-search-amt,
+#tab-decide > .card .form-row-2 {
+  gap: 6px;
+}
+#tab-decide > .card .field {
+  gap: 2px;
+}
+#tab-decide > .card input.input-sm,
+#tab-decide > .card button.picker-trigger-sm,
+#tab-decide > .card .dec-channel-seg {
+  height: 28px;
+  min-height: 28px;
+}
+#tab-decide > .card input.input-sm,
+#tab-decide > .card button.picker-trigger-sm {
+  font-size: 12px;
+  padding: 0 7px;
+}
 
 .rec-meta-row {
   display: flex;
@@ -1961,11 +1988,53 @@ button.switch-plan-trigger {
 [data-acc="switch"] .list-row {
   padding: 5px 0;
 }
-.card-maint-row2 {
+.card-maint-row1 {
   display: grid;
-  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) 108px;
   gap: 8px;
   align-items: end;
+  margin-bottom: 8px;
+}
+.card-maint-row2 {
+  display: grid;
+  grid-template-columns: 104px minmax(0, 1fr) 52px;
+  gap: 6px;
+  align-items: end;
+  margin-bottom: 10px;
+}
+.card-maint-row1 input.input-sm,
+.card-maint-row1 button.picker-trigger-sm,
+.card-maint-row2 input.input-sm,
+.card-maint-row2 #btn-save-mc-settings {
+  height: 32px;
+  min-height: 32px;
+}
+.card-maint-row2 #btn-save-mc-settings {
+  width: 100%;
+  padding: 0 6px;
+}
+.card-maint-chk {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-2);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  cursor: pointer;
+  overflow: hidden;
+}
+.card-maint-chk input[type="checkbox"] {
+  margin: 0;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  accent-color: var(--accent);
 }
 .modal-act-left {
   margin-right: auto;
@@ -2087,7 +2156,8 @@ button.switch-plan-trigger {
   justify-content: center;
   width: 100%;
   min-width: 0;
-  height: 34px;
+  height: 30px;
+  min-height: 30px;
   padding: 0 4px;
   border: 1px solid var(--border);
   border-radius: 8px;

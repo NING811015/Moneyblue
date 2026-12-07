@@ -1716,6 +1716,18 @@ function openRuleEditModal(
   });
 }
 
+const CARD_NETWORK_OPTIONS = Object.freeze(["VISA", "MasterCard", "JCB", "AE"]);
+
+function normalizeCardNetwork(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "VISA";
+  const lower = s.toLowerCase();
+  const matched = CARD_NETWORK_OPTIONS.find((opt) => opt.toLowerCase() === lower);
+  if (matched) return matched;
+  if (lower === "amex" || lower === "american express") return "AE";
+  return s;
+}
+
 function openAddCardModal(ctx) {
   const banksList = Object.values(ctx.banksById).sort((a, b) =>
     String(a.bank_code || "").localeCompare(String(b.bank_code || ""))
@@ -1736,7 +1748,7 @@ function openAddCardModal(ctx) {
     { value: "credit", label: "信用卡 (credit)" },
     { value: "debit", label: "簽帳金融卡 (debit)" },
   ];
-  const networkPickerOpts = ["VISA", "Mastercard", "JCB", "AE"].map((n) => ({
+  const networkPickerOpts = CARD_NETWORK_OPTIONS.map((n) => ({
     value: n,
     label: n,
   }));
@@ -2028,6 +2040,13 @@ function openCardDetailModal(ctx, cardId) {
   );
 
   const bankShort = bank?.short_name || bank?.name || "";
+  let selNetwork = normalizeCardNetwork(card.network);
+  let fxRefundDirty = false;
+  const initialFxRefund = card.fx_refund_fee_back === true;
+  const networkPickerOpts = CARD_NETWORK_OPTIONS.map((n) => ({
+    value: n,
+    label: n,
+  }));
 
   ctx.openModal({
     title: `${bankShort ? `${bankShort}｜` : ""}卡片維護`,
@@ -2041,20 +2060,35 @@ function openCardDetailModal(ctx, cardId) {
             </div>`
           : ""
       }
-      <div class="field" style="margin-bottom:8px;">
-        <label for="mc-name">卡片名稱</label>
-        <input id="mc-name" name="mc_name" type="text" class="input input-sm" value="${ctx.escapeHtml(
-          card.name || ""
-        )}" />
+      <div class="card-maint-row1">
+        <div class="field">
+          <label for="mc-name">卡片名稱</label>
+          <input id="mc-name" name="mc_name" type="text" class="input input-sm" value="${ctx.escapeHtml(
+            card.name || ""
+          )}" />
+        </div>
+        <div class="field">
+          <span class="field-label">發卡組織</span>
+          <button type="button" id="btn-mc-network" class="picker-trigger picker-trigger-sm" aria-label="選擇發卡組織">
+            <span id="mc-network-label">${ctx.escapeHtml(selNetwork)}</span>
+            <span class="muted">▾</span>
+          </button>
+        </div>
       </div>
-      <div class="card-maint-row2" style="margin-bottom:10px;">
+      <div class="card-maint-row2">
         <div class="field">
           <label for="mc-exp">卡片到期日</label>
           <input id="mc-exp" name="mc_exp" type="text" class="input input-sm" value="${ctx.escapeHtml(
             card.expiry_date || ""
           )}" placeholder="YYYY-MM-DD" />
         </div>
-        <button type="button" class="btn btn-sm btn-primary" id="btn-save-mc-settings" style="height:36px;">儲存設定</button>
+        <label class="card-maint-chk" for="mc-fx-refund-back">
+          <input id="mc-fx-refund-back" name="mc_fx_refund_back" type="checkbox" ${
+            initialFxRefund ? "checked" : ""
+          } />
+          <span>退1.5%手續費</span>
+        </label>
+        <button type="button" class="btn btn-sm btn-primary" id="btn-save-mc-settings">儲存</button>
       </div>
 
       <div class="section-title">
@@ -2191,6 +2225,27 @@ function openCardDetailModal(ctx, cardId) {
     ],
     onMount: (bodyEl) => {
       bodyEl
+        .querySelector("#btn-mc-network")
+        ?.addEventListener("click", () => {
+          ctx.openPickerModal({
+            title: "發卡組織",
+            options: networkPickerOpts,
+            selectedValue: selNetwork,
+            onSelect: (val) => {
+              selNetwork = normalizeCardNetwork(val);
+              const lbl = bodyEl.querySelector("#mc-network-label");
+              if (lbl) lbl.textContent = selNetwork;
+            },
+          });
+        });
+
+      bodyEl
+        .querySelector("#mc-fx-refund-back")
+        ?.addEventListener("change", () => {
+          fxRefundDirty = true;
+        });
+
+      bodyEl
         .querySelector("#btn-save-mc-settings")
         ?.addEventListener("click", async () => {
           const newName =
@@ -2202,14 +2257,19 @@ function openCardDetailModal(ctx, cardId) {
           const exp = bodyEl.querySelector("#mc-exp")?.value?.trim() || null;
           const oldName = String(card.name || "");
           const nameChanged = newName !== oldName;
+          const nextFxRefundFeeBack = fxRefundDirty
+            ? Boolean(bodyEl.querySelector("#mc-fx-refund-back")?.checked)
+            : card.fx_refund_fee_back;
           const nowIso = new Date().toISOString();
 
           await put(ctx.db, "cards", {
             ...card,
             name: newName,
+            network: selNetwork,
             expiry_date: exp,
             needs_expiry_update: !exp,
-            source: nameChanged ? "manual" : card.source || "seed",
+            fx_refund_fee_back: nextFxRefundFeeBack,
+            source: "manual",
             revision: (card.revision || 1) + 1,
             updated_at: nowIso,
           });
