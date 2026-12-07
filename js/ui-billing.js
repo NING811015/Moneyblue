@@ -69,10 +69,10 @@ function openBalanceAdjustModal(ctx, ticket) {
       </div>
       <div class="form-row-2">
         <div class="field">
-          <label for="adj-modal-bal">實際餘額 (TWD)</label>
+          <label for="adj-modal-bal">實際餘額 (TWD，留空視為 0)</label>
           <input id="adj-modal-bal" name="adj_modal_bal" type="number" min="${
             isUninit ? "0" : ""
-          }" class="input" value="${currentNum}" />
+          }" class="input" value="" placeholder="0" />
         </div>
         <div class="field">
           <label for="adj-modal-note">備註</label>
@@ -86,9 +86,10 @@ function openBalanceAdjustModal(ctx, ticket) {
         label: isUninit ? "啟用追蹤" : "確認校正",
         className: "btn btn-primary",
         onClick: async () => {
-          const rawVal = document.getElementById("adj-modal-bal")?.value;
-          const actualBal = Number(rawVal);
-          if (rawVal === "" || !Number.isFinite(actualBal)) {
+          const rawTrim =
+            document.getElementById("adj-modal-bal")?.value?.trim() || "";
+          const actualBal = rawTrim === "" ? 0 : Number(rawTrim);
+          if (!Number.isFinite(actualBal)) {
             ctx.showToast("請輸入有效的實際餘額");
             return;
           }
@@ -433,7 +434,7 @@ function renderRecordsSubtabHtml(ctx, today) {
   const txMonths = Array.from(monthSet).sort((a, b) => b.localeCompare(a));
 
   const instOptions = [
-    { value: "", label: "全部支付工具" },
+    { value: "", label: "全部" },
     { value: "__CASH__", label: "現金" },
   ];
   for (const card of Object.values(ctx.cardsById)) {
@@ -454,8 +455,7 @@ function renderRecordsSubtabHtml(ctx, today) {
   const cycleLabel =
     billingState.txCycle === "__ALL__" ? "全部期間" : billingState.txCycle;
   const instLabel =
-    instOptions.find((o) => o.value === billingState.txInstrument)?.label ||
-    "全部支付工具";
+    instOptions.find((o) => o.value === billingState.txInstrument)?.label || "全部";
   const filteredTxs = getFilteredTransactions(ctx);
 
   return {
@@ -465,14 +465,14 @@ function renderRecordsSubtabHtml(ctx, today) {
     <div class="card">
       <div class="form-row-2">
         <div class="field">
-          <span style="font-size:11px;font-weight:700;color:var(--muted);">期間</span>
+          <span class="field-label">期間</span>
           <button type="button" id="btn-bill-tx-cycle" class="picker-trigger picker-trigger-sm" aria-label="篩選消費期間">
             <span>${ctx.escapeHtml(cycleLabel)}</span>
             <span class="muted">▾</span>
           </button>
         </div>
         <div class="field">
-          <span style="font-size:11px;font-weight:700;color:var(--muted);">支付工具</span>
+          <span class="field-label">支付工具</span>
           <button type="button" id="btn-bill-tx-inst" class="picker-trigger picker-trigger-sm" aria-label="篩選支付工具">
             <span>${ctx.escapeHtml(instLabel)}</span>
             <span class="muted">▾</span>
@@ -534,7 +534,9 @@ export function renderBillingTab(container, ctx) {
     banks: ctx.banksById,
     cards: ctx.cardsById,
     activeTransactions: nonInstallmentActiveTxs,
+    installmentPlans: ctx.rawStores.installment_plans,
     installmentEvents: ctx.rawStores.installment_events,
+    allActiveTransactions: ctx.ledger.activeTransactions,
     fxRates: ctx.fxRates,
     cycleKey: selectedCycle,
   });
@@ -549,6 +551,7 @@ export function renderBillingTab(container, ctx) {
     return (
       computeRemainingInstallmentPrincipal([p], planEvents, {
         asOfDate: today,
+        activeTransactions: ctx.ledger.activeTransactions,
       }) > 0
     );
   });

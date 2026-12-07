@@ -627,6 +627,8 @@ export function buildReversalBatch({
   targetBatchId = null,
   targetTxId = null,
   transactions = [],
+  installmentPlans = [],
+  installmentEvents = [],
   transactionDate,
   note = "沖銷紀錄",
   sourceOpId = generateId("op"),
@@ -637,6 +639,7 @@ export function buildReversalBatch({
     throw new Error("沖銷必須指定 targetBatchId 或 targetTxId");
   }
   const state = projectLedgerState(transactions);
+  const reversedTxIds = new Set();
 
   if (targetBatchId) {
     if (state.voidedBatchIds.has(targetBatchId)) {
@@ -648,6 +651,9 @@ export function buildReversalBatch({
     if (matching.length === 0) {
       throw new Error(`找不到可沖銷之有效批次: ${targetBatchId}`);
     }
+    for (const tx of matching) {
+      if (tx?.tx_id) reversedTxIds.add(tx.tx_id);
+    }
   } else if (targetTxId) {
     if (state.voidedTxIds.has(targetTxId)) {
       throw new Error(`交易 ${targetTxId} 已被沖銷，禁止重複沖銷`);
@@ -656,7 +662,29 @@ export function buildReversalBatch({
     if (!found) {
       throw new Error(`找不到可沖銷之有效交易: ${targetTxId}`);
     }
+    if (found.tx_id) reversedTxIds.add(found.tx_id);
   }
+
+  const matchedPlans = Array.isArray(installmentPlans)
+    ? installmentPlans.filter(
+        (p) => p && p.status !== "cancelled" && reversedTxIds.has(p.tx_id)
+      )
+    : [];
+  const matchedPlanIds = new Set(matchedPlans.map((p) => p.plan_id));
+  const cancelledInstallmentPlans = matchedPlans.map((p) => ({
+    ...p,
+    status: "cancelled",
+  }));
+  const cancelledInstallmentEvents = Array.isArray(installmentEvents)
+    ? installmentEvents
+        .filter(
+          (ev) =>
+            ev &&
+            matchedPlanIds.has(ev.plan_id) &&
+            ev.status === "scheduled"
+        )
+        .map((ev) => ({ ...ev, status: "cancelled" }))
+    : [];
 
   const reversalTx = buildRecordBase({
     sourceOpId,
@@ -681,6 +709,8 @@ export function buildReversalBatch({
     source_op_id: sourceOpId,
     transactions: [reversalTx],
     warnings: [],
+    cancelledInstallmentPlans,
+    cancelledInstallmentEvents,
   };
 }
 
@@ -800,10 +830,19 @@ export function buildEditBatch({
 export function commitLedgerBatch(
   db,
   batch,
-  { installmentPlan = null, installmentEvents = [], queueItem = null } = {}
+  {
+    installmentPlan = null,
+    installmentPlans = [],
+    installmentEvents = [],
+    queueItem = null,
+  } = {}
 ) {
+  const plansToPut = [
+    ...(installmentPlan ? [installmentPlan] : []),
+    ...(Array.isArray(installmentPlans) ? installmentPlans.filter(Boolean) : []),
+  ];
   const storeNames = ["transactions"];
-  if (installmentPlan) storeNames.push("installment_plans");
+  if (plansToPut.length > 0) storeNames.push("installment_plans");
   if (installmentEvents.length > 0) storeNames.push("installment_events");
   if (queueItem) storeNames.push("sync_queue");
 
@@ -813,8 +852,11 @@ export function commitLedgerBatch(
     for (const row of batch.transactions || []) {
       txStore.put(row);
     }
-    if (installmentPlan) {
-      tx.objectStore("installment_plans").put(installmentPlan);
+    if (plansToPut.length > 0) {
+      const planStore = tx.objectStore("installment_plans");
+      for (const plan of plansToPut) {
+        planStore.put(plan);
+      }
     }
     if (installmentEvents.length > 0) {
       const evStore = tx.objectStore("installment_events");

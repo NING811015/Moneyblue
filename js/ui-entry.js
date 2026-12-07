@@ -4,6 +4,7 @@ import {
   formatCurrencyAmount,
   getCurrencyLabel,
   getCurrencySymbol,
+  sortTxCategoriesMap,
 } from "./constants.js";
 import { put, setAppState, updateInstallmentRecords } from "./db.js";
 import {
@@ -42,11 +43,7 @@ function getTxCategoriesMap(ctx) {
     : isValidTxCatMap(ctx?.seedMeta?.tx_categories)
     ? ctx.seedMeta.tx_categories
     : DEFAULT_TX_CATEGORIES;
-  return Object.fromEntries(
-    Object.entries(source).filter(
-      ([major, subs]) => major && Array.isArray(subs) && subs.length > 0
-    )
-  );
+  return sortTxCategoriesMap(source);
 }
 
 function getCategoryPickerOptions(ctx) {
@@ -371,7 +368,10 @@ function syncInitialSelection(ctx) {
     entryState.channelMode =
       prefill.channelMode === "online" ? "online" : "physical";
     entryState.isOverseasAcquirer = Boolean(prefill.isOverseasAcquirer);
-    entryState.isInstallment = Boolean(prefill.isInstallment);
+    entryState.isInstallment =
+      Boolean(prefill.isInstallment) &&
+      ctx.cardsById[entryState.selectedCardId]?.card_type !== "debit" &&
+      entryState.currency === "TWD";
     entryState.installmentPeriods = Number(prefill.installmentPeriods) || 3;
     entryState.cardHolderType = "primary";
     return;
@@ -390,17 +390,24 @@ function syncInitialSelection(ctx) {
       entryState.selectedOptionKey = matchedOpt.optionKey;
       entryState.selectedCardId = matchedOpt.id;
       entryState.cardVariantCurrency = matchedOpt.cardVariantCurrency || null;
+      if (ctx.cardsById[matchedOpt.id]?.card_type === "debit") {
+        entryState.isInstallment = false;
+      }
     } else {
       const firstCard = ordered.find((it) => it.kind === "card");
       if (firstCard) {
         entryState.selectedOptionKey = firstCard.optionKey;
         entryState.selectedCardId = firstCard.id;
         entryState.cardVariantCurrency = firstCard.cardVariantCurrency || null;
+        if (ctx.cardsById[firstCard.id]?.card_type === "debit") {
+          entryState.isInstallment = false;
+        }
       } else {
         entryState.instrumentType = "cash";
         entryState.selectedOptionKey = null;
         entryState.selectedCardId = null;
         entryState.cardVariantCurrency = null;
+        entryState.isInstallment = false;
       }
     }
   }
@@ -692,6 +699,9 @@ function openInstrumentModal(ctx) {
             entryState.selectedCardId = opt.id;
             entryState.cardVariantCurrency = opt.cardVariantCurrency || null;
             entryState.cardHolderType = "primary";
+            if (opt.card?.card_type === "debit") {
+              entryState.isInstallment = false;
+            }
             ctx.closeModal();
             ctx.renderActiveTab();
           });
@@ -857,6 +867,10 @@ export async function shiftTxToNextCycle(ctx, tx) {
     const newSourceOpId = generateId("op");
     const nowIso = new Date().toISOString();
 
+    const relatedPlan = (ctx.rawStores.installment_plans || []).find(
+      (p) => p && p.tx_id === tx.tx_id && p.status !== "cancelled"
+    );
+    let shiftedTxId = null;
     const replacementTransactions = sameBatchRows.map((row) => {
       const updatedRow =
         row.tx_id === tx.tx_id
@@ -866,9 +880,11 @@ export async function shiftTxToNextCycle(ctx, tx) {
               billing_cycle_override: shifted.billing_cycle_override,
             }
           : { ...row };
+      const newTxId = generateId("tx");
+      if (row.tx_id === tx.tx_id) shiftedTxId = newTxId;
       return {
         ...updatedRow,
-        tx_id: generateId("tx"),
+        tx_id: newTxId,
         batch_id: newBatchId,
         source_op_id: newSourceOpId,
         created_at: nowIso,
@@ -881,7 +897,10 @@ export async function shiftTxToNextCycle(ctx, tx) {
       replacementTransactions,
       transactionDate: ctx.todayIso(),
     });
-    await commitLedgerBatch(ctx.db, editBatch);
+    await commitLedgerBatch(ctx.db, editBatch, {
+      installmentPlan:
+        relatedPlan && shiftedTxId ? { ...relatedPlan, tx_id: shiftedTxId } : null,
+    });
     ctx.closeModal();
     await ctx.reloadState();
     ctx.renderActiveTab();
@@ -1039,8 +1058,12 @@ export function openTxActionModal(ctx, tx) {
   const canRefund =
     tx.transaction_kind === "purchase" ||
     tx.transaction_kind === "bill_settlement";
+  const hasLinkedPlan = (ctx.rawStores.installment_plans || []).some(
+    (p) => p && p.tx_id === tx.tx_id && p.status !== "cancelled"
+  );
   const canShift = Boolean(
-    tx.card_id &&
+    !hasLinkedPlan &&
+      tx.card_id &&
       ctx.cardsById[tx.card_id]?.card_type === "credit" &&
       (tx.transaction_kind === "purchase" ||
         tx.transaction_kind === "bill_settlement")
@@ -1136,20 +1159,15 @@ async function handleDeleteTransaction(ctx, tx) {
             const reversal = buildReversalBatch({
               targetBatchId: tx.batch_id,
               transactions: ctx.rawStores.transactions,
+              installmentPlans: ctx.rawStores.installment_plans || [],
+              installmentEvents: ctx.rawStores.installment_events || [],
               transactionDate: ctx.todayIso(),
               note: "使用者作廢（自動沖銷）",
             });
-            await commitLedgerBatch(ctx.db, reversal);
-            if (relatedPlan) {
-              const planEvents = ctx.rawStores.installment_events.filter(
-                (ev) => ev.plan_id === relatedPlan.plan_id
-              );
-              const { updatedPlan, updatedEvents } = buildCancelInstallmentEvents(
-                relatedPlan,
-                planEvents
-              );
-              await updateInstallmentRecords(ctx.db, updatedPlan, updatedEvents);
-            }
+            await commitLedgerBatch(ctx.db, reversal, {
+              installmentPlans: reversal.cancelledInstallmentPlans || [],
+              installmentEvents: reversal.cancelledInstallmentEvents || [],
+            });
             ctx.closeModal();
             await ctx.reloadState();
             ctx.renderActiveTab();
@@ -1196,7 +1214,7 @@ function handleEditTransaction(ctx, tx) {
           }" ${relatedPlan ? "disabled" : ""} />
         </div>
         <div class="field">
-          <span class="label" style="font-size:11px;font-weight:700;color:var(--muted);">消費分類</span>
+          <span class="field-label">消費分類</span>
           <button type="button" id="btn-edit-category" class="picker-trigger">
             <span id="edit-category-label">${ctx.escapeHtml(editedCategory)}</span>
             <span class="muted">▾</span>
@@ -1369,8 +1387,8 @@ function openUninitializedTicketModal(ctx, sub, payload) {
         請輸入目前卡片餘額以啟用並完成本次記帳。
       </div>
       <div class="field">
-        <label for="init-ticket-bal">目前卡片實際餘額（新卡請填 0）</label>
-        <input id="init-ticket-bal" name="init_ticket_bal" type="number" min="0" step="1" class="input" value="0" />
+        <label for="init-ticket-bal">目前卡片實際餘額（留空視為 0）</label>
+        <input id="init-ticket-bal" name="init_ticket_bal" type="number" min="0" step="1" class="input" value="" placeholder="0" />
       </div>
     `,
     actions: [
@@ -1380,9 +1398,10 @@ function openUninitializedTicketModal(ctx, sub, payload) {
         className: "btn btn-primary",
         onClick: async () => {
           try {
-            const rawVal = document.getElementById("init-ticket-bal")?.value;
-            const initBal = Number(rawVal);
-            if (rawVal === "" || !Number.isFinite(initBal) || initBal < 0) {
+            const rawTrim =
+              document.getElementById("init-ticket-bal")?.value?.trim() || "";
+            const initBal = rawTrim === "" ? 0 : Number(rawTrim);
+            if (!Number.isFinite(initBal) || initBal < 0) {
               ctx.showToast("請輸入大於或等於 0 的實際餘額");
               return;
             }
@@ -1646,6 +1665,11 @@ export function renderEntryTab(container, ctx) {
     entryState.mode === "purchase" ||
     (entryState.mode === "ticket" && enabledTickets.length > 0) ||
     (entryState.mode === "passthrough" && passthroughs.length > 0);
+  const isDebitCard = selectedCard?.card_type === "debit";
+  if (isDebitCard && entryState.isInstallment) {
+    entryState.isInstallment = false;
+  }
+  const instBtnDisabled = entryState.currency !== "TWD" || isDebitCard;
   const instBtnLabel = entryState.isInstallment
     ? `${Number(entryState.installmentPeriods) || 3}期`
     : "不分期";
@@ -1696,9 +1720,9 @@ export function renderEntryTab(container, ctx) {
             </div>
           </div>
           <div class="field">
-            <span class="label" style="font-size:11px;font-weight:700;color:var(--muted);">消費分類</span>
+            <span class="field-label">消費分類</span>
             <button type="button" id="btn-entry-category" class="picker-trigger" aria-label="選擇消費分類">
-              <span class="cat-double-line">
+              <span class="cat-inline-pair">
                 <span class="cat-major">${ctx.escapeHtml(catParts.major)}</span>
                 <span class="cat-sub">${ctx.escapeHtml(catParts.sub)}</span>
               </span>
@@ -1745,16 +1769,39 @@ export function renderEntryTab(container, ctx) {
       </div>
 
       ${
+        showFooterSubmit
+          ? `
+        <!-- ③ 左 消費日期｜右 備註 -->
+        <div class="entry-row">
+          <div class="entry-row-2col">
+            <div class="field">
+              <label for="entry-date">消費日期</label>
+              <input id="entry-date" name="entry_date" type="date" class="input input-sm" value="${ctx.escapeHtml(
+                entryState.txDate
+              )}" />
+            </div>
+            <div class="field">
+              <label for="entry-note">備註</label>
+              <input id="entry-note" name="entry_note" type="text" class="input input-sm" value="${ctx.escapeHtml(
+                entryState.note
+              )}" />
+            </div>
+          </div>
+        </div>`
+          : ""
+      }
+
+      ${
         entryState.mode === "purchase"
           ? `
         ${
           !isCashSelected && selectedCard
             ? `
-          <!-- ③ 左 消費通路｜右 分期 -->
+          <!-- ④ 左 消費通路｜右 分期 -->
           <div class="entry-row">
             <div class="entry-row-ch-inst">
-              <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:4px;">
-                <span class="label" style="font-size:11px;font-weight:700;color:var(--muted);">消費通路</span>
+              <div style="min-width:0;display:flex;flex-direction:column;gap:2px;">
+                <span class="field-label">消費通路</span>
                 <div class="mode-seg" role="group" aria-label="消費通路型態">
                   <button type="button" id="btn-entry-mode-phys" class="mode-btn ${
                     active3Mode === "physical" ? "active" : ""
@@ -1768,13 +1815,13 @@ export function renderEntryTab(container, ctx) {
                 </div>
               </div>
               <div class="entry-inst-col">
-                <span class="label" style="font-size:11px;font-weight:700;color:var(--muted);">分期</span>
+                <span class="field-label">分期</span>
                 <button
                   type="button"
                   id="btn-entry-inst-picker"
                   class="picker-trigger picker-trigger-sm entry-inst-btn"
                   aria-label="選擇分期期數"
-                  ${entryState.currency !== "TWD" ? "disabled" : ""}
+                  ${instBtnDisabled ? "disabled" : ""}
                 >
                   <span>${ctx.escapeHtml(instBtnLabel)}</span>
                   <span class="muted">▾</span>
@@ -1794,9 +1841,9 @@ export function renderEntryTab(container, ctx) {
             : ""
         }
 
-        <!-- ④ 支付工具 -->
+        <!-- ⑤ 支付工具 -->
         <div class="entry-row">
-          <span class="label" style="font-size:11px;font-weight:700;color:var(--muted);">支付工具</span>
+          <span class="field-label">支付工具</span>
           <button type="button" class="tool-btn" id="btn-pick-instrument">
             <span class="inst-btn-name">${ctx.escapeHtml(currentInstrumentLabel)}</span>
             <span class="inst-btn-caret muted">切換 ▾</span>
@@ -1806,7 +1853,7 @@ export function renderEntryTab(container, ctx) {
         ${
           !isCashSelected && selectedCard
             ? `
-          <!-- ⑤ 行動支付＋附卡切換 -->
+          <!-- ⑥ 行動支付＋附卡切換 -->
           <div class="entry-row">
             <div class="section-title" style="margin-top:0;">
               <span>行動支付${
@@ -1872,7 +1919,7 @@ export function renderEntryTab(container, ctx) {
               </div>`
             : `
             <div class="entry-row">
-              <span class="label" style="font-size:11px;font-weight:700;color:var(--muted);">電子票證</span>
+              <span class="field-label">電子票證</span>
               <button type="button" id="btn-ticket-pick" class="picker-trigger" aria-label="選擇電子票證">
                 <span>${ctx.escapeHtml(
                   selectedTicket
@@ -1925,7 +1972,7 @@ export function renderEntryTab(container, ctx) {
             ? `<div class="callout callout-warn">尚未建立過渡用帳戶，請至「設定 → 過渡用帳戶」建立。</div>`
             : `
             <div class="entry-row">
-              <span class="label" style="font-size:11px;font-weight:700;color:var(--muted);">過渡用帳戶</span>
+              <span class="field-label">過渡用帳戶</span>
               <button type="button" id="btn-pt-account" class="picker-trigger">
                 <span>${ctx.escapeHtml(
                   ptSelectedAcc
@@ -1938,7 +1985,7 @@ export function renderEntryTab(container, ctx) {
               </button>
             </div>
             <div class="entry-row">
-              <span class="label" style="font-size:11px;font-weight:700;color:var(--muted);">帳務動作</span>
+              <span class="field-label">帳務動作</span>
               <button type="button" id="btn-pt-mode" class="picker-trigger">
                 <span>${
                   entryState.passthroughMode === "settlement"
@@ -1952,7 +1999,7 @@ export function renderEntryTab(container, ctx) {
               entryState.passthroughMode === "settlement"
                 ? `
               <div class="entry-row">
-                <span class="label" style="font-size:11px;font-weight:700;color:var(--muted);">支付信用卡</span>
+                <span class="field-label">支付信用卡</span>
                 <button type="button" id="btn-pt-card" class="picker-trigger">
                   <span>${ctx.escapeHtml(
                     ptSelectedCard
@@ -1963,7 +2010,7 @@ export function renderEntryTab(container, ctx) {
                 </button>
               </div>
               <div class="entry-row">
-                <span class="label" style="font-size:11px;font-weight:700;color:var(--muted);">行動支付</span>
+                <span class="field-label">行動支付</span>
                 <button type="button" id="btn-pt-channel" class="picker-trigger">
                   <span>${ctx.escapeHtml(entryState.passthroughChannel || "實體卡")}</span>
                   <span class="muted">▾</span>
@@ -1977,24 +2024,6 @@ export function renderEntryTab(container, ctx) {
       ${
         showFooterSubmit
           ? `
-        <!-- ⑥ 左 消費日期｜右 備註 -->
-        <div class="entry-row">
-          <div class="entry-row-2col">
-            <div class="field">
-              <label for="entry-date">消費日期</label>
-              <input id="entry-date" name="entry_date" type="date" class="input input-sm" value="${ctx.escapeHtml(
-                entryState.txDate
-              )}" />
-            </div>
-            <div class="field">
-              <label for="entry-note">備註</label>
-              <input id="entry-note" name="entry_note" type="text" class="input input-sm" value="${ctx.escapeHtml(
-                entryState.note
-              )}" />
-            </div>
-          </div>
-        </div>
-
         <!-- ⑦ 寬版置中 送出記帳 -->
         <div class="entry-submit-row">
           <button type="button" class="btn btn-primary btn-entry-submit" id="btn-submit-entry">送出記帳</button>

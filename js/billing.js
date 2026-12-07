@@ -262,7 +262,8 @@ export function isInstallmentEventSettled(ev, asOfDate = null) {
 }
 
 /**
- * Computes remaining unpaid principal across active installment plans (D-10, D-33).
+ * Computes remaining unpaid principal across active installment plans (D-10, D-33, D-34).
+ * Optionally filters out orphan plans whose parent transaction is missing from activeTransactions/activeTxIds.
  */
 export function computeRemainingInstallmentPrincipal(
   plans = [],
@@ -270,8 +271,27 @@ export function computeRemainingInstallmentPrincipal(
   opts = null
 ) {
   const asOfDate = typeof opts === "string" ? opts : opts?.asOfDate ?? null;
+  let validTxIdSet = null;
+  if (opts && typeof opts === "object") {
+    if (opts.activeTxIds instanceof Set) {
+      validTxIdSet = opts.activeTxIds;
+    } else if (Array.isArray(opts.activeTxIds)) {
+      validTxIdSet = new Set(opts.activeTxIds.filter(Boolean));
+    } else if (Array.isArray(opts.activeTransactions)) {
+      validTxIdSet = new Set(
+        opts.activeTransactions.map((t) => t?.tx_id).filter(Boolean)
+      );
+    }
+  }
   const activePlanIds = new Set(
-    plans.filter((p) => p && p.status === "active").map((p) => p.plan_id)
+    plans
+      .filter(
+        (p) =>
+          p &&
+          p.status === "active" &&
+          (!validTxIdSet || (p.tx_id && validTxIdSet.has(p.tx_id)))
+      )
+      .map((p) => p.plan_id)
   );
   let remaining = 0;
   for (const ev of events) {
@@ -387,7 +407,7 @@ export function computeBankCreditUsage({
   const remainingInstallmentPrincipal = computeRemainingInstallmentPrincipal(
     bankPlans,
     installmentEvents,
-    { asOfDate }
+    { asOfDate, activeTransactions }
   );
 
   const clampedCardSpendTwd = Math.max(0, Math.round(cardSpendTwd));
@@ -415,7 +435,10 @@ export function summarizeAutopayGroups({
   banks = {},
   cards = {},
   activeTransactions = [],
+  installmentPlans = null,
   installmentEvents = [],
+  allActiveTransactions = null,
+  validParentTxIds = null,
   fxRates = DEFAULT_FX_RATES,
   cycleKey = null,
 }) {
@@ -482,9 +505,35 @@ export function summarizeAutopayGroups({
     });
   }
 
+  const hasPlanFilter = Array.isArray(installmentPlans);
+  const planById = hasPlanFilter
+    ? new Map(
+        installmentPlans.filter((p) => p && p.plan_id).map((p) => [p.plan_id, p])
+      )
+    : null;
+  let validParentSet = null;
+  if (validParentTxIds instanceof Set) {
+    validParentSet = validParentTxIds;
+  } else if (Array.isArray(validParentTxIds)) {
+    validParentSet = new Set(validParentTxIds.filter(Boolean));
+  } else if (Array.isArray(allActiveTransactions)) {
+    validParentSet = new Set(
+      allActiveTransactions.map((t) => t?.tx_id).filter(Boolean)
+    );
+  }
+
   for (const ev of installmentEvents) {
     if (!ev || ev.status !== "scheduled") continue;
     if (cycleKey && ev.cycle_key !== cycleKey) continue;
+    if (planById) {
+      const plan = planById.get(ev.plan_id);
+      if (!plan || plan.status === "cancelled") continue;
+      if (validParentSet && (!plan.tx_id || !validParentSet.has(plan.tx_id))) {
+        continue;
+      }
+    } else if (validParentSet && ev.tx_id && !validParentSet.has(ev.tx_id)) {
+      continue;
+    }
     const card = cards[ev.card_id];
     const bank = banks[ev.bank_id] || (card ? banks[card.bank_id] : null);
     if (!bank) continue;

@@ -40,7 +40,7 @@ import {
 
 const settingsState = {
   // Strictly only ① and ② open by default; ③~⑨ collapsed
-  openAccordions: new Set(["reg", "switch"]),
+  openAccordions: new Set(["switch", "reg"]),
   cardMgmtFilter: "all", // "all" | "needs_expiry" | "needs_review"
   cardMgmtSearch: "",
   calYear: "",
@@ -738,17 +738,15 @@ function renderSwitchGroupsHtml(ctx) {
 }
 
 function openSettingsTicketEnableModal(ctx, ticket) {
-  const defaultBal =
-    ticket.balance !== null && ticket.balance !== undefined ? ticket.balance : 0;
   ctx.openModal({
     title: `啟用電子票證：${ticket.name}`,
     bodyHtml: `
       <div class="muted" style="margin-bottom:8px;">
-        請輸入目前卡片餘額以啟用（新卡請填 0）。
+        請輸入目前卡片餘額以啟用（留空視為 0）。
       </div>
       <div class="field">
         <label for="en-ticket-bal">目前實際餘額（元）</label>
-        <input id="en-ticket-bal" name="en_ticket_bal" type="number" min="0" step="1" class="input" value="${defaultBal}" />
+        <input id="en-ticket-bal" name="en_ticket_bal" type="number" min="0" step="1" class="input" value="" placeholder="0" />
       </div>
     `,
     actions: [
@@ -764,9 +762,10 @@ function openSettingsTicketEnableModal(ctx, ticket) {
         label: "啟用",
         className: "btn btn-primary",
         onClick: async () => {
-          const rawVal = document.getElementById("en-ticket-bal")?.value;
-          const initBal = Number(rawVal);
-          if (rawVal === "" || !Number.isFinite(initBal) || initBal < 0) {
+          const rawTrim =
+            document.getElementById("en-ticket-bal")?.value?.trim() || "";
+          const initBal = rawTrim === "" ? 0 : Number(rawTrim);
+          if (!Number.isFinite(initBal) || initBal < 0) {
             ctx.showToast("請輸入大於或等於 0 的實際餘額");
             return;
           }
@@ -810,10 +809,10 @@ function openSettingsTicketAdjustModal(ctx, ticket) {
       </div>
       <div class="form-row-2">
         <div class="field">
-          <label for="st-adj-bal">實際餘額 (TWD)</label>
+          <label for="st-adj-bal">實際餘額 (TWD，留空視為 0)</label>
           <input id="st-adj-bal" name="st_adj_bal" type="number" min="${
             isUninit ? "0" : ""
-          }" class="input" value="${currentNum}" />
+          }" class="input" value="" placeholder="0" />
         </div>
         <div class="field">
           <label for="st-adj-note">備註</label>
@@ -827,9 +826,10 @@ function openSettingsTicketAdjustModal(ctx, ticket) {
         label: isUninit ? "啟用追蹤" : "確認校正",
         className: "btn btn-primary",
         onClick: async () => {
-          const rawVal = document.getElementById("st-adj-bal")?.value;
-          const actualBal = Number(rawVal);
-          if (rawVal === "" || !Number.isFinite(actualBal)) {
+          const rawTrim =
+            document.getElementById("st-adj-bal")?.value?.trim() || "";
+          const actualBal = rawTrim === "" ? 0 : Number(rawTrim);
+          if (!Number.isFinite(actualBal)) {
             ctx.showToast("請輸入有效的實際餘額");
             return;
           }
@@ -984,21 +984,21 @@ function openRuleEditModal(
           )}" />
         </div>
         <div class="field">
-          <span>規則狀態</span>
+          <span class="field-label">規則狀態</span>
           <button type="button" id="btn-re-status" class="picker-trigger picker-trigger-sm">
             <span>${ctx.escapeHtml(getPickerLabel(statusPickerOpts, selStatus))}</span>
             <span class="picker-caret">▾</span>
           </button>
         </div>
         <div class="field">
-          <span>消費類別</span>
+          <span class="field-label">消費類別</span>
           <button type="button" id="btn-re-cat" class="picker-trigger picker-trigger-sm">
             <span>${ctx.escapeHtml(getPickerLabel(catPickerOpts, selCat))}</span>
             <span class="picker-caret">▾</span>
           </button>
         </div>
         <div class="field">
-          <span>幣別與地區範圍</span>
+          <span class="field-label">幣別與地區範圍</span>
           <button type="button" id="btn-re-scope" class="picker-trigger picker-trigger-sm">
             <span>${ctx.escapeHtml(getPickerLabel(scopePickerOpts, selScope))}</span>
             <span class="picker-caret">▾</span>
@@ -1037,14 +1037,14 @@ function openRuleEditModal(
           }" />
         </div>
         <div class="field">
-          <span>上限計算基準</span>
+          <span class="field-label">上限計算基準</span>
           <button type="button" id="btn-re-cap-type" class="picker-trigger picker-trigger-sm">
             <span>${ctx.escapeHtml(getPickerLabel(capTypePickerOpts, selCapType))}</span>
             <span class="picker-caret">▾</span>
           </button>
         </div>
         <div class="field">
-          <span>上限週期</span>
+          <span class="field-label">上限週期</span>
           <button type="button" id="btn-re-cap-period" class="picker-trigger picker-trigger-sm">
             <span>${ctx.escapeHtml(getPickerLabel(capPeriodPickerOpts, selCapPeriod))}</span>
             <span class="picker-caret">▾</span>
@@ -1261,7 +1261,7 @@ function openAddCardModal(ctx) {
     bodyHtml: `
       <div class="form-row-2">
         <div class="field">
-          <span>所屬銀行</span>
+          <span class="field-label">所屬銀行</span>
           <button type="button" id="btn-ac-bank" class="picker-trigger picker-trigger-sm">
             <span>${ctx.escapeHtml(banksList[0]?.name || "請選擇銀行")}</span>
             <span class="picker-caret">▾</span>
@@ -1272,14 +1272,14 @@ function openAddCardModal(ctx) {
           <input id="ac-name" name="ac_name" type="text" class="input input-sm" />
         </div>
         <div class="field">
-          <span>卡片類型</span>
+          <span class="field-label">卡片類型</span>
           <button type="button" id="btn-ac-type" class="picker-trigger picker-trigger-sm">
             <span>信用卡 (credit)</span>
             <span class="picker-caret">▾</span>
           </button>
         </div>
         <div class="field">
-          <span>發卡組織</span>
+          <span class="field-label">發卡組織</span>
           <button type="button" id="btn-ac-network" class="picker-trigger picker-trigger-sm">
             <span>VISA</span>
             <span class="picker-caret">▾</span>
@@ -1951,7 +1951,7 @@ function openBankEditModal(ctx, bank, vipOpts = []) {
       ${
         vipOpts.length > 0
           ? `<div class="field" style="margin-top:6px;">
-              <span>VIP 等級</span>
+              <span class="field-label">VIP 等級</span>
               <button type="button" id="btn-be-vip" class="picker-trigger picker-trigger-sm">
                 <span>${ctx.escapeHtml(selVip || "一般/未設")}</span>
                 <span class="picker-caret">▾</span>
@@ -2200,23 +2200,23 @@ export function renderSettingsTab(container, ctx) {
   container.innerHTML = `
     ${renderSafeSection(ctx, "年度檢視提醒", () => renderAnnualReviewBanner(ctx))}
 
-    <!-- ① YYYY年MM月 活動登錄看板（預設展開） -->
-    <details class="accordion card" data-acc="reg" ${isAccOpen("reg")}>
+    <!-- ① 切換卡今日方案（預設展開） -->
+    <details class="accordion card" data-acc="switch" ${isAccOpen("switch")}>
       <summary class="acc-summary">
-        <span>① ${ctx.escapeHtml(curYear)}年${ctx.escapeHtml(curMonth)}月 活動登錄看板</span>
+        <span>① 切換卡今日方案</span>
       </summary>
       <div class="acc-body">
-        ${renderSafeSection(ctx, "① 活動登錄看板", () => renderRegistrationBoard(ctx))}
+        ${renderSafeSection(ctx, "① 切換卡今日方案", () => renderSwitchGroupsHtml(ctx))}
       </div>
     </details>
 
-    <!-- ② 切換卡今日方案（預設展開） -->
-    <details class="accordion card" data-acc="switch" ${isAccOpen("switch")}>
+    <!-- ② YYYY年MM月 活動登錄看板（預設展開） -->
+    <details class="accordion card" data-acc="reg" ${isAccOpen("reg")}>
       <summary class="acc-summary">
-        <span>② 切換卡今日方案</span>
+        <span>② ${ctx.escapeHtml(curYear)}年${ctx.escapeHtml(curMonth)}月 活動登錄看板</span>
       </summary>
       <div class="acc-body">
-        ${renderSafeSection(ctx, "② 切換卡今日方案", () => renderSwitchGroupsHtml(ctx))}
+        ${renderSafeSection(ctx, "② 活動登錄看板", () => renderRegistrationBoard(ctx))}
       </div>
     </details>
 
@@ -2230,90 +2230,13 @@ export function renderSettingsTab(container, ctx) {
       </div>
     </details>
 
-    <!-- ④ 旅遊專案與外幣匯率（預設收合） -->
-    <details class="accordion card" data-acc="fx_proj" ${isAccOpen("fx_proj")}>
-      <summary class="acc-summary">
-        <span>④ 旅遊專案與外幣匯率</span>
-      </summary>
-      <div class="acc-body">
-        ${renderSafeSection(ctx, "④ 旅遊專案與外幣匯率", () => `
-        <div class="section-title" style="margin-top:0;">
-          <span>✈️ 旅遊專案鎖定</span>
-        </div>
-        <div style="display:flex;gap:6px;align-items:center;margin-bottom:8px;">
-          <button type="button" id="btn-settings-travel-lock" class="picker-trigger picker-trigger-sm" style="flex:1;" data-value="${ctx.escapeHtml(
-            travelLockPid
-          )}">
-            <span>${ctx.escapeHtml(travelLockLabel)}</span>
-            <span class="picker-caret">▾</span>
-          </button>
-          <button type="button" class="btn btn-xs btn-primary" id="btn-save-travel-lock">套用鎖定</button>
-          ${
-            travelLock.enabled
-              ? `<button type="button" class="btn btn-xs" id="btn-clear-travel-lock">解除</button>`
-              : ""
-          }
-        </div>
-        <div class="form-row-2">
-          <div class="field">
-            <label for="new-proj-name">新增專案</label>
-            <input id="new-proj-name" name="new_proj_name" type="text" class="input input-sm" placeholder="例：2030復活島" />
-          </div>
-          <div class="field">
-            <span>預設外幣</span>
-            <button type="button" id="btn-new-proj-cur" class="picker-trigger picker-trigger-sm">
-              <span>${ctx.escapeHtml(getCurrencyLabel(settingsState.newProjCur))}</span>
-              <span class="picker-caret">▾</span>
-            </button>
-          </div>
-        </div>
-        <div class="btn-row-right">
-          <button type="button" class="btn btn-xs btn-soft" id="btn-add-project">建立專案</button>
-        </div>
-        ${projects
-          .map(
-            (p) => `
-          <div class="list-row">
-            <span><strong>${ctx.escapeHtml(p.name)}</strong> <span class="pill">${ctx.escapeHtml(
-              p.default_currency
-            )}</span></span>
-            <button type="button" class="btn btn-xs" data-archive-proj="${ctx.escapeHtml(
-              p.project_id
-            )}">${p.is_archived ? "解除封存" : "封存"}</button>
-          </div>`
-          )
-          .join("")}
-
-        <div class="section-title" style="border-top:1px solid var(--border);padding-top:8px;">
-          <span>外幣匯率</span>
-        </div>
-        <div class="fx-grid-3">
-          ${CURRENCIES.filter((c) => c !== "TWD")
-            .map(
-              (cur) => `
-            <div class="field">
-              <label for="fx-${cur}">${ctx.escapeHtml(getCurrencyLabel(cur))}</label>
-              <input id="fx-${cur}" name="fx_${cur}" type="number" step="0.0001" class="input input-sm" value="${
-                ctx.fxRates[cur] ?? DEFAULT_FX_RATES[cur] ?? 1
-              }" />
-            </div>`
-            )
-            .join("")}
-        </div>
-        <div class="btn-row-right" style="margin-top:8px;">
-          <button type="button" class="btn btn-primary btn-xs" id="btn-save-fx">儲存匯率</button>
-        </div>
-        `)}
-      </div>
-    </details>
-
-    <!-- ⑤ 電子票證管理（2 態：uninitialized | tracked，依悠遊卡→iCASH→一卡通排序，預設收合） -->
+    <!-- ④ 電子票證管理（2 態：uninitialized | tracked，依悠遊卡→iCASH→一卡通排序，預設收合） -->
     <details class="accordion card" data-acc="tickets" ${isAccOpen("tickets")}>
       <summary class="acc-summary">
-        <span>⑤ 電子票證管理（${activeTickets.filter((t) => t.is_enabled).length}/${activeTickets.length} 已啟用）</span>
+        <span>④ 電子票證管理（${activeTickets.filter((t) => t.is_enabled).length}/${activeTickets.length} 已啟用）</span>
       </summary>
       <div class="acc-body">
-        ${renderSafeSection(ctx, "⑤ 電子票證管理", () => `
+        ${renderSafeSection(ctx, "④ 電子票證管理", () => `
         ${
           activeTickets.length === 0
             ? `<div class="muted">尚無有效電子票證。</div>`
@@ -2433,67 +2356,90 @@ export function renderSettingsTab(container, ctx) {
       </div>
     </details>
 
-    <!-- ⑥ 台灣國定假日與補班日（預設收合） -->
-    <details class="accordion card" data-acc="tw_cal" ${isAccOpen("tw_cal")}>
+    <!-- ⑤ 旅遊專案與外幣匯率（預設收合） -->
+    <details class="accordion card" data-acc="fx_proj" ${isAccOpen("fx_proj")}>
       <summary class="acc-summary">
-        <span>⑥ 台灣國定假日與補班日</span>
+        <span>⑤ 旅遊專案與外幣匯率</span>
       </summary>
       <div class="acc-body">
-        ${renderSafeSection(ctx, "⑥ 台灣國定假日與補班日", () => `
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-          <span class="muted">供假日回饋規則判定使用</span>
+        ${renderSafeSection(ctx, "⑤ 旅遊專案與外幣匯率", () => `
+        <div class="section-title" style="margin-top:0;">
+          <span>✈️ 旅遊專案鎖定</span>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;margin-bottom:8px;">
+          <button type="button" id="btn-settings-travel-lock" class="picker-trigger picker-trigger-sm" style="flex:1;" data-value="${ctx.escapeHtml(
+            travelLockPid
+          )}">
+            <span>${ctx.escapeHtml(travelLockLabel)}</span>
+            <span class="picker-caret">▾</span>
+          </button>
+          <button type="button" class="btn btn-xs btn-primary" id="btn-save-travel-lock">套用鎖定</button>
           ${
-            hasCalDefaultForYear
-              ? `<button type="button" class="btn btn-xs" id="btn-reset-cal">還原 ${ctx.escapeHtml(
-                  settingsState.calYear
-                )} 預設</button>`
+            travelLock.enabled
+              ? `<button type="button" class="btn btn-xs" id="btn-clear-travel-lock">解除</button>`
               : ""
           }
         </div>
-        <div class="form-row-2" style="align-items:end;">
+        <div class="form-row-2">
           <div class="field">
-            <span>檢視／編輯年份</span>
-            <button type="button" id="btn-cal-year-pick" class="picker-trigger picker-trigger-sm">
-              <span>${ctx.escapeHtml(settingsState.calYear)} 年</span>
+            <label for="new-proj-name">新增專案</label>
+            <input id="new-proj-name" name="new_proj_name" type="text" class="input input-sm" placeholder="例：2030復活島" />
+          </div>
+          <div class="field">
+            <span class="field-label">預設外幣</span>
+            <button type="button" id="btn-new-proj-cur" class="picker-trigger picker-trigger-sm">
+              <span>${ctx.escapeHtml(getCurrencyLabel(settingsState.newProjCur))}</span>
               <span class="picker-caret">▾</span>
             </button>
           </div>
-          <div style="display:flex;gap:4px;align-items:end;">
-            <div class="field" style="flex:1;">
-              <label for="cal-new-year">新增年份</label>
-              <input id="cal-new-year" name="cal_new_year" type="number" class="input input-sm" placeholder="2028" />
-            </div>
-            <button type="button" class="btn btn-xs btn-soft" id="btn-add-cal-year">切換</button>
-          </div>
-        </div>
-        <div class="field" style="margin-top:6px;">
-          <label for="cal-holidays">國定假日日期（YYYY-MM-DD，逗號或換行分隔）</label>
-          <textarea id="cal-holidays" name="cal_holidays" rows="3" class="input textarea-sm">${ctx.escapeHtml(
-            (activeCalEntry.holidays || []).join(", ")
-          )}</textarea>
-        </div>
-        <div class="field" style="margin-top:6px;">
-          <label for="cal-makeups">週六補班日（視為平日，YYYY-MM-DD，逗號或換行分隔）</label>
-          <textarea id="cal-makeups" name="cal_makeups" rows="2" class="input textarea-sm">${ctx.escapeHtml(
-            (activeCalEntry.makeup_workdays || []).join(", ")
-          )}</textarea>
         </div>
         <div class="btn-row-right" style="margin-top:8px;">
-          <button type="button" class="btn btn-primary btn-xs" id="btn-save-cal">儲存 ${ctx.escapeHtml(
-            settingsState.calYear
-          )} 年行事曆</button>
+          <button type="button" class="btn btn-xs btn-soft" id="btn-add-project">建立專案</button>
+        </div>
+        ${projects
+          .map(
+            (p) => `
+          <div class="list-row">
+            <span><strong>${ctx.escapeHtml(p.name)}</strong> <span class="pill">${ctx.escapeHtml(
+              p.default_currency
+            )}</span></span>
+            <button type="button" class="btn btn-xs" data-archive-proj="${ctx.escapeHtml(
+              p.project_id
+            )}">${p.is_archived ? "解除封存" : "封存"}</button>
+          </div>`
+          )
+          .join("")}
+
+        <div class="section-title" style="border-top:1px solid var(--border);padding-top:8px;">
+          <span>外幣匯率</span>
+        </div>
+        <div class="fx-grid-3">
+          ${CURRENCIES.filter((c) => c !== "TWD")
+            .map(
+              (cur) => `
+            <div class="field">
+              <label for="fx-${cur}">${ctx.escapeHtml(getCurrencyLabel(cur))}</label>
+              <input id="fx-${cur}" name="fx_${cur}" type="number" step="0.0001" class="input input-sm" value="${
+                ctx.fxRates[cur] ?? DEFAULT_FX_RATES[cur] ?? 1
+              }" />
+            </div>`
+            )
+            .join("")}
+        </div>
+        <div class="btn-row-right" style="margin-top:8px;">
+          <button type="button" class="btn btn-primary btn-xs" id="btn-save-fx">儲存匯率</button>
         </div>
         `)}
       </div>
     </details>
 
-    <!-- ⑦ 過渡用帳戶（預設收合） -->
+    <!-- ⑥ 過渡用帳戶（預設收合） -->
     <details class="accordion card" data-acc="passthrough" ${isAccOpen("passthrough")}>
       <summary class="acc-summary">
-        <span>⑦ 過渡用帳戶（${passthroughs.length} 個）</span>
+        <span>⑥ 過渡用帳戶（${passthroughs.length} 個）</span>
       </summary>
       <div class="acc-body">
-        ${renderSafeSection(ctx, "⑦ 過渡用帳戶", () => `
+        ${renderSafeSection(ctx, "⑥ 過渡用帳戶", () => `
         <div style="display:flex;gap:6px;align-items:end;">
           <div class="field" style="flex:1;">
             <label for="new-pt-name">新增過渡帳戶名稱</label>
@@ -2520,15 +2466,15 @@ export function renderSettingsTab(container, ctx) {
       </div>
     </details>
 
-    <!-- ⑧ 信用卡額度（預設收合） -->
+    <!-- ⑦ 銀行管理（預設收合） -->
     <details class="accordion card" data-acc="banks" ${isAccOpen("banks")}>
       <summary class="acc-summary">
-        <span>⑧ 信用卡額度（${creditBanks.length}家銀行，共${ctx.fmtNum(
+        <span>⑦ 銀行管理（${creditBanks.length}家，額度共${ctx.fmtNum(
     totalWan
   )}萬）</span>
       </summary>
       <div class="acc-body">
-        ${renderSafeSection(ctx, "⑧ 信用卡額度", () => `
+        ${renderSafeSection(ctx, "⑦ 銀行管理", () => `
         <div class="btn-row-right" style="margin-bottom:6px;">
           <button type="button" class="btn btn-xs btn-soft" id="btn-add-bank-modal">+ 新增銀行</button>
         </div>
@@ -2581,6 +2527,60 @@ export function renderSettingsTab(container, ctx) {
               </details>`
             : ""
         }
+        `)}
+      </div>
+    </details>
+
+    <!-- ⑧ 台灣國定假日與補班日（預設收合） -->
+    <details class="accordion card" data-acc="tw_cal" ${isAccOpen("tw_cal")}>
+      <summary class="acc-summary">
+        <span>⑧ 台灣國定假日與補班日</span>
+      </summary>
+      <div class="acc-body">
+        ${renderSafeSection(ctx, "⑧ 台灣國定假日與補班日", () => `
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+          <span class="muted">供假日回饋規則判定使用</span>
+          ${
+            hasCalDefaultForYear
+              ? `<button type="button" class="btn btn-xs" id="btn-reset-cal">還原 ${ctx.escapeHtml(
+                  settingsState.calYear
+                )} 預設</button>`
+              : ""
+          }
+        </div>
+        <div class="form-row-2" style="align-items:end;">
+          <div class="field">
+            <span class="field-label">檢視／編輯年份</span>
+            <button type="button" id="btn-cal-year-pick" class="picker-trigger picker-trigger-sm">
+              <span>${ctx.escapeHtml(settingsState.calYear)} 年</span>
+              <span class="picker-caret">▾</span>
+            </button>
+          </div>
+          <div style="display:flex;gap:4px;align-items:end;">
+            <div class="field" style="flex:1;">
+              <label for="cal-new-year">新增年份</label>
+              <input id="cal-new-year" name="cal_new_year" type="number" class="input input-sm" placeholder="2028" />
+            </div>
+            <button type="button" class="btn btn-xs btn-soft" id="btn-add-cal-year">切換</button>
+          </div>
+        </div>
+        <div class="field" style="margin-top:6px;">
+          <label for="cal-holidays">國定假日日期（YYYY-MM-DD，逗號或換行分隔）</label>
+          <textarea id="cal-holidays" name="cal_holidays" rows="3" class="input textarea-sm">${ctx.escapeHtml(
+            (activeCalEntry.holidays || []).join(", ")
+          )}</textarea>
+        </div>
+        <div class="field" style="margin-top:6px;">
+          <label for="cal-makeups">週六補班日（視為平日，YYYY-MM-DD，逗號或換行分隔）</label>
+          <textarea id="cal-makeups" name="cal_makeups" rows="2" class="input textarea-sm">${ctx.escapeHtml(
+            (activeCalEntry.makeup_workdays || []).join(", ")
+          )}</textarea>
+        </div>
+        <div class="btn-row-right" style="margin-top:8px;">
+          <button type="button" class="btn btn-primary btn-xs" id="btn-save-cal">儲存 ${ctx.escapeHtml(
+            settingsState.calYear
+          )} 年行事曆</button>
+        </div>
         `)}
       </div>
     </details>

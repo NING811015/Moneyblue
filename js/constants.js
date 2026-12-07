@@ -1,7 +1,53 @@
 /**
  * Domain constants & standard region mappings for Moneyblue PWA (Phase 2B-3.6, Schema 4.1).
  */
-export const APP_VERSION = "2B-3.10.1";
+export const APP_VERSION = "2B-3.11.0";
+
+export const TX_CATEGORY_MAJOR_ORDER = Object.freeze([
+  "日常",
+  "娛樂",
+  "醫療",
+  "旅遊",
+  "車",
+  "其他",
+]);
+
+export const TX_CATEGORY_PINNED_SUBS = Object.freeze({
+  日常: Object.freeze(["食物", "飲料"]),
+  車: Object.freeze(["汽油", "停車費"]),
+});
+
+/**
+ * Sorts a transaction category tree map using fixed UI display weights
+ * without mutating or losing any existing subcategories (D-34).
+ */
+export function sortTxCategoriesMap(rawMap) {
+  const src =
+    rawMap && typeof rawMap === "object" && !Array.isArray(rawMap)
+      ? rawMap
+      : DEFAULT_TX_CATEGORIES;
+  const majors = Object.keys(src).filter(
+    (k) => k && Array.isArray(src[k]) && src[k].length > 0
+  );
+  majors.sort((a, b) => {
+    const ia = TX_CATEGORY_MAJOR_ORDER.indexOf(a);
+    const ib = TX_CATEGORY_MAJOR_ORDER.indexOf(b);
+    if (ia !== -1 && ib !== -1) return ia - ib;
+    if (ia !== -1) return -1;
+    if (ib !== -1) return 1;
+    return a.localeCompare(b, "zh-Hant");
+  });
+
+  const sorted = {};
+  for (const major of majors) {
+    const rawSubs = src[major] || [];
+    const pinned = TX_CATEGORY_PINNED_SUBS[major] || [];
+    const pinnedPresent = pinned.filter((s) => rawSubs.includes(s));
+    const rest = rawSubs.filter((s) => !pinnedPresent.includes(s));
+    sorted[major] = [...pinnedPresent, ...rest];
+  }
+  return sorted;
+}
 
 /**
  * Default transaction category tree matching seed.json `meta.tx_categories` (6 majors, 36 subs).
@@ -132,33 +178,35 @@ export const TRANSACTION_KINDS = Object.freeze([
 ]);
 
 /**
- * 10 supported currencies (added GBP in Schema 4.1).
+ * 11 supported currencies (TWD + 10 foreign currencies including CNY, ordered consistently across site).
  */
 export const CURRENCIES = Object.freeze([
   "TWD",
   "JPY",
   "KRW",
-  "THB",
-  "SGD",
-  "HKD",
-  "VND",
   "USD",
   "EUR",
+  "CNY",
+  "HKD",
+  "THB",
+  "VND",
+  "SGD",
   "GBP",
 ]);
 
 /**
- * Chinese + code labels for the 9 supported foreign currencies (D-31).
+ * Chinese + code labels for the 10 supported foreign currencies (D-31, D-34).
  */
 export const FOREIGN_CURRENCY_LABELS = Object.freeze({
   JPY: "日圓(JPY)",
   KRW: "韓元(KRW)",
-  THB: "泰銖(THB)",
-  SGD: "新加坡幣(SGD)",
-  HKD: "港幣(HKD)",
-  VND: "越南盾(VND)",
   USD: "美元(USD)",
   EUR: "歐元(EUR)",
+  CNY: "人民幣(CNY)",
+  HKD: "港幣(HKD)",
+  THB: "泰銖(THB)",
+  VND: "越南盾(VND)",
+  SGD: "新加坡幣(SGD)",
   GBP: "英鎊(GBP)",
 });
 
@@ -175,12 +223,13 @@ export const CURRENCY_SYMBOLS = Object.freeze({
   TWD: "NT$",
   JPY: "￥",
   KRW: "₩",
-  THB: "฿",
-  SGD: "S$",
-  HKD: "HK$",
-  VND: "₫",
   USD: "$",
   EUR: "€",
+  CNY: "CN¥",
+  HKD: "HK$",
+  THB: "฿",
+  VND: "₫",
+  SGD: "S$",
   GBP: "£",
 });
 
@@ -211,12 +260,13 @@ export const DEFAULT_FX_RATES = Object.freeze({
   TWD: 1,
   JPY: 0.215,
   KRW: 0.023,
-  THB: 0.95,
-  SGD: 24.2,
-  HKD: 4.18,
-  VND: 0.0013,
   USD: 32.5,
   EUR: 34.5,
+  CNY: 4.5,
+  THB: 0.95,
+  VND: 0.0013,
+  SGD: 24.2,
+  HKD: 4.18,
   GBP: 41.0,
   policy_source: "app_default",
 });
@@ -438,7 +488,7 @@ export const DEFAULT_TW_CALENDAR_OVERRIDES = Object.freeze({
 export const EU_MEMBER_CODES = Object.freeze(["FR", "DE", "IT"]);
 
 /**
- * 11 standard consumption regions (EEA and GB strictly separated in Schema 4.1).
+ * 12 standard consumption regions (EEA and GB strictly separated in Schema 4.1; CN added in D-34).
  */
 export const STANDARD_REGIONS = Object.freeze([
   {
@@ -489,6 +539,13 @@ export const STANDARD_REGIONS = Object.freeze([
     defaultCurrency: "VND",
     shortAliases: ["vn", "越"],
     phraseAliases: ["越南"],
+  },
+  {
+    code: "CN",
+    label: "中國大陸 (CN)",
+    defaultCurrency: "CNY",
+    shortAliases: ["cn"],
+    phraseAliases: ["中國大陸", "中國", "人民幣"],
   },
   {
     code: "US",

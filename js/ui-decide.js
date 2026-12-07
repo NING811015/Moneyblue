@@ -143,6 +143,63 @@ function formatRuleRewardBadge(r, params, ctx) {
   return "依條件";
 }
 
+const DETAIL_FOREIGN_KW =
+  /海外|國外|外幣|日本|韓國|泰國|新加坡|歐洲|歐盟|英國|美國|中國|人民幣|日韓|航空|訂房|旅遊|免稅|PayPay|Suica|ICOCA|PASMO|跨境|國際/i;
+const DETAIL_DOMESTIC_KW =
+  /國內|台灣|台幣|超商|全聯|家樂福|大潤發|好市多|Costco|捷運|高鐵|台鐵|加油|中油|台塑|停車|自動加值|悠遊卡|一卡通|icash|繳費|保費|水電|電信|餐廳|餐飲|外送|百貨|網購|蝦皮|momo|PChome|行動支付|LINE Pay|街口|全支付|台灣Pay|台新Pay|玉山Wallet|Famipay|一般消費|指定通路|超值|大戶|運動|健身|藥妝|康是美|屈臣氏|電影|7-11|全家|萊爾富/i;
+
+function classifyDetailRuleGroup(r) {
+  const scope = String(r?.currency_scope || "");
+  if (scope === "domestic_twd") return "國內";
+  if (
+    scope === "foreign_all" ||
+    scope === "foreign_physical" ||
+    scope === "foreign_online"
+  ) {
+    return "國外";
+  }
+  const regs = Array.isArray(r?.regions)
+    ? r.regions.map((x) => String(x).trim().toUpperCase()).filter(Boolean)
+    : [];
+  if (regs.length > 0) {
+    const onlyTW = regs.every((c) => c === "TW" || c === "台灣");
+    const hasNonTW = regs.some((c) => c !== "TW" && c !== "台灣");
+    if (onlyTW) return "國內";
+    if (hasNonTW && !regs.includes("TW")) return "國外";
+  }
+  const text = [
+    r?.plan_name || "",
+    r?.switch_plan_name || "",
+    r?.condition_summary || "",
+    ...(Array.isArray(r?.channel_tags) ? r.channel_tags : []),
+    r?.category || "",
+  ].join(" ");
+  const hitForeign = DETAIL_FOREIGN_KW.test(text);
+  const hitDomestic = DETAIL_DOMESTIC_KW.test(text);
+  if (hitForeign && !hitDomestic) return "國外";
+  if (hitDomestic && !hitForeign) return "國內";
+  return "其他";
+}
+
+function getDetailRuleMaxFixedRate(r, params) {
+  if (r?.reward_mode && r.reward_mode !== "rate") return -1;
+  if (
+    r?.tier_overrides &&
+    typeof r.tier_overrides === "object" &&
+    !Array.isArray(r.tier_overrides) &&
+    !params?.tier_applied
+  ) {
+    const tierRates = Object.values(r.tier_overrides)
+      .map((t) => Number(t?.total_rate))
+      .filter((n) => Number.isFinite(n));
+    if (tierRates.length > 0) return Math.max(...tierRates);
+  }
+  const rate = params?.total_rate ?? r?.total_rate;
+  return rate !== undefined && rate !== null && Number.isFinite(Number(rate))
+    ? Number(rate)
+    : -1;
+}
+
 function openCardDetailModal(ctx, card, item, txDate) {
   if (!card) return;
   const bank = ctx.banksById[card.bank_id] || null;
@@ -162,70 +219,95 @@ function openCardDetailModal(ctx, card, item, txDate) {
     }
   }
 
-  const ruleRowsHtml =
-    rules.length === 0
-      ? `<div class="muted">目前無有效回饋規則。</div>`
-      : rules
-          .map((r) => {
-            const { params } = resolveEffectiveRuleParams(r, card, bank);
-            const capText = computeRemainingCapText(ctx, card, r, txDate);
-            const channels = Array.isArray(r.payment_channels)
-              ? r.payment_channels.join("、")
-              : "";
-            const tierDetail =
-              Array.isArray(r.tiered_fixed_rewards) && r.tiered_fixed_rewards.length > 1
-                ? r.tiered_fixed_rewards
-                    .map(
-                      (t) =>
-                        `滿$${ctx.fmtNum(t.min_spend)}送$${ctx.fmtNum(t.reward)}`
-                    )
-                    .join(" / ")
-                : "";
-            const notes = [
-              r.switch_plan_name ? `切換方案：${r.switch_plan_name}` : "",
-              tierDetail,
-              r.condition_summary || "",
-              r.min_tx_amount ? `單筆滿 $${ctx.fmtNum(r.min_tx_amount)}` : "",
-              channels ? `載具：${channels}` : "",
-              r.effective_from || r.effective_until
-                ? `期間：${r.effective_from || "不限"} ~ ${r.effective_until || "不限"}`
-                : "",
-            ]
-              .filter(Boolean)
-              .join(" · ");
-            const rateDisplay = formatRuleRewardBadge(r, params, ctx);
-            return `
-              <div class="list-row" style="align-items:flex-start;">
-                <div style="min-width:0;flex:1;">
-                  <div>
-                    <strong>${ctx.escapeHtml(r.plan_name || r.rule_id)}</strong>
-                    ${
-                      r.rule_id === item?.primary_rule_id
-                        ? '<span class="pill pill-accent">本次最優</span>'
-                        : ""
-                    }
-                    ${
-                      r.registration?.required
-                        ? '<span class="pill">需登錄</span>'
-                        : ""
-                    }
-                  </div>
-                  ${
-                    notes
-                      ? `<div class="muted" style="margin-top:2px;">${ctx.escapeHtml(
-                          notes
-                        )}</div>`
-                      : ""
-                  }
-                  <div class="muted" style="margin-top:2px;">${ctx.escapeHtml(capText)}</div>
-                </div>
-                <div style="font-weight:700;color:var(--accent);flex-shrink:0;">
-                  ${ctx.escapeHtml(rateDisplay)}
-                </div>
-              </div>
-            `;
-          })
-          .join("");
+  const renderRuleRow = (entry) => {
+    const { r, params } = entry;
+    const capText = computeRemainingCapText(ctx, card, r, txDate);
+    const channels = Array.isArray(r.payment_channels)
+      ? r.payment_channels.join("、")
+      : "";
+    const tierDetail =
+      Array.isArray(r.tiered_fixed_rewards) && r.tiered_fixed_rewards.length > 1
+        ? r.tiered_fixed_rewards
+            .map((t) => `滿$${ctx.fmtNum(t.min_spend)}送$${ctx.fmtNum(t.reward)}`)
+            .join(" / ")
+        : "";
+    const notes = [
+      r.switch_plan_name ? `切換方案：${r.switch_plan_name}` : "",
+      tierDetail,
+      r.condition_summary || "",
+      r.min_tx_amount ? `單筆滿 $${ctx.fmtNum(r.min_tx_amount)}` : "",
+      channels ? `載具：${channels}` : "",
+      r.effective_from || r.effective_until
+        ? `期間：${r.effective_from || "不限"} ~ ${r.effective_until || "不限"}`
+        : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    const rateDisplay = formatRuleRewardBadge(r, params, ctx);
+    return `
+      <div class="list-row" style="align-items:flex-start;">
+        <div style="min-width:0;flex:1;">
+          <div>
+            <strong>${ctx.escapeHtml(r.plan_name || r.rule_id)}</strong>
+            ${
+              r.rule_id === item?.primary_rule_id
+                ? '<span class="pill pill-accent">本次最優</span>'
+                : ""
+            }
+            ${
+              r.registration?.required
+                ? '<span class="pill">需登錄</span>'
+                : ""
+            }
+          </div>
+          ${
+            notes
+              ? `<div class="muted" style="margin-top:2px;">${ctx.escapeHtml(
+                  notes
+                )}</div>`
+              : ""
+          }
+          <div class="muted" style="margin-top:2px;">${ctx.escapeHtml(capText)}</div>
+        </div>
+        <div style="font-weight:700;color:var(--accent);flex-shrink:0;">
+          ${ctx.escapeHtml(rateDisplay)}
+        </div>
+      </div>
+    `;
+  };
+
+  let ruleRowsHtml = `<div class="muted">目前無有效回饋規則。</div>`;
+  if (rules.length > 0) {
+    const groups = { 國內: [], 國外: [], 其他: [] };
+    for (const r of rules) {
+      const { params } = resolveEffectiveRuleParams(r, card, bank);
+      const grp = classifyDetailRuleGroup(r);
+      const isFixedRate =
+        (!r.reward_mode || r.reward_mode === "rate") &&
+        getDetailRuleMaxFixedRate(r, params) >= 0;
+      const sortRate = getDetailRuleMaxFixedRate(r, params);
+      groups[grp].push({ r, params, isFixedRate, sortRate });
+    }
+    const orderedParts = [];
+    for (const grpName of ["國內", "國外", "其他"]) {
+      const list = groups[grpName];
+      if (!list || list.length === 0) continue;
+      list.sort((a, b) => {
+        if (a.isFixedRate !== b.isFixedRate) return a.isFixedRate ? -1 : 1;
+        if (b.sortRate !== a.sortRate) return b.sortRate - a.sortRate;
+        return String(a.r.plan_name || "").localeCompare(
+          String(b.r.plan_name || ""),
+          "zh-Hant"
+        );
+      });
+      orderedParts.push(
+        `<div class="field-label" style="margin:8px 0 4px;">${grpName}（${
+          list.length
+        }）</div>${list.map(renderRuleRow).join("")}`
+      );
+    }
+    ruleRowsHtml = orderedParts.join("");
+  }
 
   const metaParts = [
     card.card_tier_level ? `等級：${card.card_tier_level}` : "",
@@ -593,6 +675,9 @@ export function renderDecideTab(container, ctx) {
 
   container.innerHTML = `
     <div class="card">
+      <div class="btn-row-right" style="margin-bottom:4px;">
+        <button type="button" class="btn btn-xs btn-soft" id="btn-dec-reset">清空</button>
+      </div>
       <div class="form-row-search-amt">
         <div class="field">
           <label for="dec-merchant">關鍵字搜尋</label>
@@ -625,7 +710,7 @@ export function renderDecideTab(container, ctx) {
 
       <div class="form-row-2" style="margin-top:6px;">
         <div class="field">
-          <span style="font-size:11px;font-weight:700;color:var(--muted);">消費地區</span>
+          <span class="field-label">消費地區</span>
           <button type="button" id="btn-dec-region" class="picker-trigger picker-trigger-sm" aria-label="選擇消費地區">
             <span>${ctx.escapeHtml(
               STANDARD_REGIONS.find((r) => r.code === decideState.region)?.label ||
@@ -635,7 +720,7 @@ export function renderDecideTab(container, ctx) {
           </button>
         </div>
         <div class="field">
-          <span style="font-size:11px;font-weight:700;color:var(--muted);">幣別</span>
+          <span class="field-label">幣別</span>
           <button type="button" id="btn-dec-currency" class="picker-trigger picker-trigger-sm" aria-label="選擇幣別">
             <span>${ctx.escapeHtml(getCurrencyLabel(decideState.currency))}</span>
             <span class="muted">▾</span>
@@ -648,14 +733,14 @@ export function renderDecideTab(container, ctx) {
           ? `
         <div class="form-row-2" style="margin-top:6px;">
           <div class="field">
-            <span style="font-size:11px;font-weight:700;color:var(--muted);">類別</span>
+            <span class="field-label">類別</span>
             <button type="button" id="btn-dec-channel-tag" class="picker-trigger picker-trigger-sm" aria-label="選擇消費類別">
               <span>${ctx.escapeHtml(decideState.channelTag || "全部")}</span>
               <span class="muted">▾</span>
             </button>
           </div>
           <div class="field">
-            <span class="label" style="font-size:11px;font-weight:700;color:var(--muted);">通路型態</span>
+            <span class="field-label">通路型態</span>
             <div class="mode-seg" role="group" aria-label="消費通路型態">
               <button type="button" id="btn-dec-mode-phys" class="mode-btn ${
                 active3Mode === "physical" ? "active" : ""
@@ -881,5 +966,21 @@ export function renderDecideTab(container, ctx) {
       }
       ctx.renderActiveTab();
     });
+  });
+
+  container.querySelector("#btn-dec-reset")?.addEventListener("click", () => {
+    decideState.merchant = "";
+    decideState.region = "TW";
+    decideState.currency = "TWD";
+    decideState.amountStr = "";
+    decideState.selectedMobileChannel = null;
+    decideState.showMoreChannels = false;
+    decideState.channelMode = "physical";
+    decideState.isOverseasAcquirer = false;
+    decideState.channelTag = "";
+    decideState.txDate = ctx.todayIso();
+    decideState.isAutoTopup = false;
+    decideState.ticketBrand = "";
+    ctx.renderActiveTab();
   });
 }
