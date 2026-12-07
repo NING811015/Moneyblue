@@ -2,10 +2,13 @@ import {
   CURRENCIES,
   DECIDE_CHANNEL_TAGS,
   RESERVED_AUTO_TOPUP_CHANNELS,
+  RULE_REGION_GROUP_ORDER,
   STANDARD_REGIONS,
   TICKET_BRAND_ORDER,
+  classifyRuleRegionGroup,
   getCurrencyLabel,
   getRegionDefaultCurrency,
+  getRuleMaxFixedRate,
 } from "./constants.js";
 import {
   computePeriodKey,
@@ -143,63 +146,6 @@ function formatRuleRewardBadge(r, params, ctx) {
   return "依條件";
 }
 
-const DETAIL_FOREIGN_KW =
-  /海外|國外|外幣|日本|韓國|泰國|新加坡|歐洲|歐盟|英國|美國|中國|人民幣|日韓|航空|訂房|旅遊|免稅|PayPay|Suica|ICOCA|PASMO|跨境|國際/i;
-const DETAIL_DOMESTIC_KW =
-  /國內|台灣|台幣|超商|全聯|家樂福|大潤發|好市多|Costco|捷運|高鐵|台鐵|加油|中油|台塑|停車|自動加值|悠遊卡|一卡通|icash|繳費|保費|水電|電信|餐廳|餐飲|外送|百貨|網購|蝦皮|momo|PChome|行動支付|LINE Pay|街口|全支付|台灣Pay|台新Pay|玉山Wallet|Famipay|一般消費|指定通路|超值|大戶|運動|健身|藥妝|康是美|屈臣氏|電影|7-11|全家|萊爾富/i;
-
-function classifyDetailRuleGroup(r) {
-  const scope = String(r?.currency_scope || "");
-  if (scope === "domestic_twd") return "國內";
-  if (
-    scope === "foreign_all" ||
-    scope === "foreign_physical" ||
-    scope === "foreign_online"
-  ) {
-    return "國外";
-  }
-  const regs = Array.isArray(r?.regions)
-    ? r.regions.map((x) => String(x).trim().toUpperCase()).filter(Boolean)
-    : [];
-  if (regs.length > 0) {
-    const onlyTW = regs.every((c) => c === "TW" || c === "台灣");
-    const hasNonTW = regs.some((c) => c !== "TW" && c !== "台灣");
-    if (onlyTW) return "國內";
-    if (hasNonTW && !regs.includes("TW")) return "國外";
-  }
-  const text = [
-    r?.plan_name || "",
-    r?.switch_plan_name || "",
-    r?.condition_summary || "",
-    ...(Array.isArray(r?.channel_tags) ? r.channel_tags : []),
-    r?.category || "",
-  ].join(" ");
-  const hitForeign = DETAIL_FOREIGN_KW.test(text);
-  const hitDomestic = DETAIL_DOMESTIC_KW.test(text);
-  if (hitForeign && !hitDomestic) return "國外";
-  if (hitDomestic && !hitForeign) return "國內";
-  return "其他";
-}
-
-function getDetailRuleMaxFixedRate(r, params) {
-  if (r?.reward_mode && r.reward_mode !== "rate") return -1;
-  if (
-    r?.tier_overrides &&
-    typeof r.tier_overrides === "object" &&
-    !Array.isArray(r.tier_overrides) &&
-    !params?.tier_applied
-  ) {
-    const tierRates = Object.values(r.tier_overrides)
-      .map((t) => Number(t?.total_rate))
-      .filter((n) => Number.isFinite(n));
-    if (tierRates.length > 0) return Math.max(...tierRates);
-  }
-  const rate = params?.total_rate ?? r?.total_rate;
-  return rate !== undefined && rate !== null && Number.isFinite(Number(rate))
-    ? Number(rate)
-    : -1;
-}
-
 function openCardDetailModal(ctx, card, item, txDate) {
   if (!card) return;
   const bank = ctx.banksById[card.bank_id] || null;
@@ -281,15 +227,14 @@ function openCardDetailModal(ctx, card, item, txDate) {
     const groups = { 國內: [], 國外: [], 其他: [] };
     for (const r of rules) {
       const { params } = resolveEffectiveRuleParams(r, card, bank);
-      const grp = classifyDetailRuleGroup(r);
+      const grp = classifyRuleRegionGroup(r);
+      const sortRate = getRuleMaxFixedRate(r, params);
       const isFixedRate =
-        (!r.reward_mode || r.reward_mode === "rate") &&
-        getDetailRuleMaxFixedRate(r, params) >= 0;
-      const sortRate = getDetailRuleMaxFixedRate(r, params);
+        (!r.reward_mode || r.reward_mode === "rate") && sortRate >= 0;
       groups[grp].push({ r, params, isFixedRate, sortRate });
     }
     const orderedParts = [];
-    for (const grpName of ["國內", "國外", "其他"]) {
+    for (const grpName of RULE_REGION_GROUP_ORDER) {
       const list = groups[grpName];
       if (!list || list.length === 0) continue;
       list.sort((a, b) => {
@@ -448,39 +393,62 @@ function renderRecCard(ctx, item, idx, isVerified, txDate) {
         </div>
       </div>
 
-      <div class="btn-row" style="margin-top:6px;">
-        <span class="pill">${ctx.escapeHtml(capInfo)}</span>
-        ${minTxHints
-          .map((h) => `<span class="pill pill-accent">${ctx.escapeHtml(h)}</span>`)
-          .join("")}
-        ${rateCondLabels
-          .map((lbl) => `<span class="pill">${ctx.escapeHtml(lbl)}</span>`)
-          .join("")}
-        ${
-          showReqBindBadge
-            ? `<span class="pill req-pay-badge">需綁 ${ctx.escapeHtml(
-                reqChannels.join(" / ")
-              )}</span>`
-            : ""
-        }
-        ${
-          item.requires_switch
-            ? `<span class="pill pill-warn">🔄 ${ctx.escapeHtml(
-                item.switch_hint
-              )}</span>`
-            : ""
-        }
-        ${renewalWarnings
-          .map((rw) => `<span class="pill pill-warn">${ctx.escapeHtml(rw)}</span>`)
-          .join("")}
-        ${refRules
-          .map(
-            (rr) =>
-              `<span class="pill pill-ref" title="${ctx.escapeHtml(
-                rr.note || ""
-              )}">📌 參照活動：${ctx.escapeHtml(rr.plan_name)}</span>`
-          )
-          .join("")}
+      <div class="rec-meta-row">
+        <div class="rec-pills-wrap">
+          <span class="pill">${ctx.escapeHtml(capInfo)}</span>
+          ${minTxHints
+            .map((h) => `<span class="pill pill-accent">${ctx.escapeHtml(h)}</span>`)
+            .join("")}
+          ${rateCondLabels
+            .map((lbl) => `<span class="pill">${ctx.escapeHtml(lbl)}</span>`)
+            .join("")}
+          ${
+            showReqBindBadge
+              ? `<span class="pill req-pay-badge">需綁 ${ctx.escapeHtml(
+                  reqChannels.join(" / ")
+                )}</span>`
+              : ""
+          }
+          ${
+            item.requires_switch
+              ? `<span class="pill pill-warn">🔄 ${ctx.escapeHtml(
+                  item.switch_hint
+                )}</span>`
+              : ""
+          }
+          ${renewalWarnings
+            .map((rw) => `<span class="pill pill-warn">${ctx.escapeHtml(rw)}</span>`)
+            .join("")}
+          ${refRules
+            .map(
+              (rr) =>
+                `<span class="pill pill-ref" title="${ctx.escapeHtml(
+                  rr.note || ""
+                )}">📌 參照活動：${ctx.escapeHtml(rr.plan_name)}</span>`
+            )
+            .join("")}
+        </div>
+        <div class="rec-actions-inline">
+          ${
+            regTarget && regTarget.rule
+              ? `<button type="button" class="btn btn-xs ${
+                  regTarget.regStatus.eligible ? "btn-reg-done" : "btn-reg-todo"
+                }" data-quick-reg="${ctx.escapeHtml(
+                  regTarget.rule.rule_id
+                )}" data-quick-card="${ctx.escapeHtml(card.card_id)}">
+                  ${regTarget.regStatus.eligible ? "已登錄" : "未登錄"}
+                </button>`
+              : ""
+          }
+          <button
+            type="button"
+            class="btn btn-primary btn-xs"
+            data-view-card="${ctx.escapeHtml(card.card_id)}"
+            data-view-idx="${isVerified ? "v" : "u"}-${idx}"
+          >
+            檢視
+          </button>
+        </div>
       </div>
 
       ${
@@ -510,30 +478,6 @@ function renderRecCard(ctx, item, idx, isVerified, txDate) {
               .join("")}</div>`
           : ""
       }
-
-      <div class="btn-row" style="justify-content:flex-end;">
-        ${
-          regTarget && regTarget.rule
-            ? `<button type="button" class="btn btn-xs ${
-                regTarget.regStatus.eligible ? "btn-soft" : ""
-              }" data-quick-reg="${ctx.escapeHtml(
-                regTarget.rule.rule_id
-              )}" data-quick-card="${ctx.escapeHtml(card.card_id)}">
-                ${
-                  regTarget.regStatus.eligible ? "已登錄 ✓" : "標記當期已登錄"
-                }
-              </button>`
-            : ""
-        }
-        <button
-          type="button"
-          class="btn btn-primary btn-xs"
-          data-view-card="${ctx.escapeHtml(card.card_id)}"
-          data-view-idx="${isVerified ? "v" : "u"}-${idx}"
-        >
-          檢視
-        </button>
-      </div>
     </div>
   `;
 }
@@ -675,7 +619,8 @@ export function renderDecideTab(container, ctx) {
 
   container.innerHTML = `
     <div class="card">
-      <div class="btn-row-right" style="margin-bottom:4px;">
+      <div class="card-header" style="margin-bottom:6px;">
+        <h2 class="card-title">查卡回饋</h2>
         <button type="button" class="btn btn-xs btn-soft" id="btn-dec-reset">清空</button>
       </div>
       <div class="form-row-search-amt">
@@ -741,7 +686,7 @@ export function renderDecideTab(container, ctx) {
           </div>
           <div class="field">
             <span class="field-label">通路型態</span>
-            <div class="mode-seg" role="group" aria-label="消費通路型態">
+            <div class="mode-seg dec-channel-seg" role="group" aria-label="消費通路型態">
               <button type="button" id="btn-dec-mode-phys" class="mode-btn ${
                 active3Mode === "physical" ? "active" : ""
               }" data-dec-ch3="physical">實體</button>

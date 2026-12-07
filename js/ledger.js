@@ -31,6 +31,9 @@ function buildRecordBase({
   cardId = null,
   cardHolderType = null,
   cardVariantCurrency = null,
+  activeSwitchPlanId = null,
+  matchedRuleId = null,
+  recordedRewardTwd = null,
   accountId = null,
   expenseCategory = null,
   isSpecialTicketCategory = false,
@@ -64,6 +67,14 @@ function buildRecordBase({
     card_id: cardId,
     card_holder_type: cardId ? cardHolderType || "primary" : null,
     card_variant_currency: cardId ? cardVariantCurrency ?? null : null,
+    active_switch_plan_id: activeSwitchPlanId ?? null,
+    matched_rule_id: matchedRuleId ?? null,
+    recorded_reward_twd:
+      recordedRewardTwd !== null &&
+      recordedRewardTwd !== undefined &&
+      Number.isFinite(Number(recordedRewardTwd))
+        ? Number(recordedRewardTwd)
+        : null,
     account_id: accountId,
     expense_category: expenseCategory,
     is_special_ticket_category: Boolean(isSpecialTicketCategory),
@@ -240,6 +251,9 @@ export function buildPurchaseBatch({
   cardId = null,
   cardHolderType = "primary",
   cardVariantCurrency = null,
+  activeSwitchPlanId = null,
+  matchedRuleId = null,
+  recordedRewardTwd = null,
   paymentChannel = "實體卡",
   channelMode = "physical",
   isOverseasAcquirer = false,
@@ -271,6 +285,9 @@ export function buildPurchaseBatch({
     cardId,
     cardHolderType,
     cardVariantCurrency,
+    activeSwitchPlanId,
+    matchedRuleId,
+    recordedRewardTwd,
     expenseCategory,
     amount,
     currency,
@@ -536,6 +553,10 @@ export function buildPassThroughBillBatch({
   currency = "TWD",
   cardId = null,
   cardHolderType = "primary",
+  cardVariantCurrency = null,
+  activeSwitchPlanId = null,
+  matchedRuleId = null,
+  recordedRewardTwd = null,
   paymentChannel = "實體卡",
   channelMode = "physical",
   isOverseasAcquirer = false,
@@ -601,6 +622,10 @@ export function buildPassThroughBillBatch({
           paymentInstrumentId: cardId,
           cardId,
           cardHolderType,
+          cardVariantCurrency,
+          activeSwitchPlanId,
+          matchedRuleId,
+          recordedRewardTwd,
           accountId,
           expenseCategory,
           amount,
@@ -725,6 +750,7 @@ export function buildRefundBatch({
   refundDate,
   postedDate = null,
   billingCycleOverride = null,
+  recordedRewardTwd = undefined,
   note = null,
   sourceOpId = generateId("op"),
   batchId = generateId("batch"),
@@ -751,6 +777,25 @@ export function buildRefundBatch({
     });
   }
 
+  let resolvedRefundRewardTwd = null;
+  if (
+    recordedRewardTwd !== undefined &&
+    recordedRewardTwd !== null &&
+    Number.isFinite(Number(recordedRewardTwd))
+  ) {
+    resolvedRefundRewardTwd = -Math.abs(Number(recordedRewardTwd));
+  } else if (
+    recordedRewardTwd === undefined &&
+    typeof originalTx.recorded_reward_twd === "number" &&
+    Number.isFinite(originalTx.recorded_reward_twd) &&
+    Number(originalTx.amount) > 0
+  ) {
+    resolvedRefundRewardTwd = -Math.round(
+      (Math.abs(rAmt) / Number(originalTx.amount)) *
+        Math.max(0, originalTx.recorded_reward_twd)
+    );
+  }
+
   const tx = buildRecordBase({
     sourceOpId,
     batchId,
@@ -769,6 +814,9 @@ export function buildRefundBatch({
       : null,
     cardVariantCurrency:
       originalTx.card_id ? originalTx.card_variant_currency ?? null : null,
+    activeSwitchPlanId: originalTx.active_switch_plan_id ?? null,
+    matchedRuleId: originalTx.matched_rule_id ?? null,
+    recordedRewardTwd: resolvedRefundRewardTwd,
     accountId: originalTx.account_id || null,
     expenseCategory: originalTx.expense_category || null,
     amount: -Math.abs(rAmt),

@@ -79,6 +79,19 @@ function downloadBlob(filename, content, mimeType) {
 const activeScrollLockLayers = new Set();
 let savedScrollY = 0;
 
+function syncVisualViewportVars() {
+  if (typeof window === "undefined" || typeof document === "undefined") return;
+  const rootStyle = document.documentElement?.style;
+  if (!rootStyle || typeof rootStyle.setProperty !== "function") return;
+  const vv = window.visualViewport;
+  const heightPx = Math.round(vv?.height || window.innerHeight || 0);
+  const offsetTopPx = Math.max(0, Math.round(vv?.offsetTop || 0));
+  if (heightPx > 0) {
+    rootStyle.setProperty("--vv-height", `${heightPx}px`);
+  }
+  rootStyle.setProperty("--vv-offset-top", `${offsetTopPx}px`);
+}
+
 function lockBodyScroll(layerKey) {
   if (typeof window === "undefined" || typeof document === "undefined") return;
   if (activeScrollLockLayers.size === 0) {
@@ -635,10 +648,15 @@ const ctx = {
     if (typeof onMount === "function") {
       onMount(bodyEl);
     }
+    const hasInput = Boolean(bodyEl.querySelector?.("input, textarea"));
+    backdrop.classList.toggle("modal-align-top", hasInput);
+    syncVisualViewportVars();
   },
 
   closeModal() {
-    $("modal-backdrop")?.classList.add("hidden");
+    const backdrop = $("modal-backdrop");
+    backdrop?.classList.remove("modal-align-top");
+    backdrop?.classList.add("hidden");
     unlockBodyScroll("modal");
   },
 
@@ -753,12 +771,16 @@ const ctx = {
       });
     }
 
+    backdrop.classList.toggle("modal-align-top", showSearch);
+    syncVisualViewportVars();
     backdrop.classList.remove("hidden");
     lockBodyScroll("picker");
   },
 
   closePickerModal() {
-    $("picker-backdrop")?.classList.add("hidden");
+    const backdrop = $("picker-backdrop");
+    backdrop?.classList.remove("modal-align-top");
+    backdrop?.classList.add("hidden");
     unlockBodyScroll("picker");
   },
 };
@@ -785,6 +807,12 @@ function setupShellListeners() {
       waitingSw.postMessage({ type: "SKIP_WAITING" });
     }
   });
+
+  syncVisualViewportVars();
+  if (typeof window !== "undefined" && window.visualViewport?.addEventListener) {
+    window.visualViewport.addEventListener("resize", syncVisualViewportVars);
+    window.visualViewport.addEventListener("scroll", syncVisualViewportVars);
+  }
 }
 
 async function registerServiceWorker() {

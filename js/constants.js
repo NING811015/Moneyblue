@@ -1,7 +1,7 @@
 /**
  * Domain constants & standard region mappings for Moneyblue PWA (Phase 2B-3.6, Schema 4.1).
  */
-export const APP_VERSION = "2B-3.11.0";
+export const APP_VERSION = "2B-3.12.0";
 
 export const TX_CATEGORY_MAJOR_ORDER = Object.freeze([
   "日常",
@@ -644,4 +644,69 @@ export function normalizeMerchantText(raw) {
     .replace(/\s+/g, " ")
     .replace(/([\u4e00-\u9fff])\s+([A-Za-z0-9])/g, "$1$2")
     .replace(/([A-Za-z0-9])\s+([\u4e00-\u9fff])/g, "$1$2");
+}
+
+export const RULE_REGION_GROUP_ORDER = Object.freeze(["國內", "國外", "其他"]);
+
+const RULE_DETAIL_FOREIGN_KW =
+  /海外|國外|外幣|日本|韓國|泰國|新加坡|歐洲|歐盟|英國|美國|中國|人民幣|日韓|航空|訂房|旅遊|免稅|PayPay|Suica|ICOCA|PASMO|跨境|國際/i;
+const RULE_DETAIL_DOMESTIC_KW =
+  /國內|台灣|台幣|超商|全聯|家樂福|大潤發|好市多|Costco|捷運|高鐵|台鐵|加油|中油|台塑|停車|自動加值|悠遊卡|一卡通|icash|繳費|保費|水電|電信|餐廳|餐飲|外送|百貨|網購|蝦皮|momo|PChome|行動支付|LINE Pay|街口|全支付|台灣Pay|台新Pay|玉山Wallet|Famipay|一般消費|指定通路|超值|大戶|運動|健身|藥妝|康是美|屈臣氏|電影|7-11|全家|萊爾富/i;
+
+/**
+ * Classifies a reward rule into "國內" | "國外" | "其他" for Tab 2 detail & Tab 3 breakdown sorting.
+ */
+export function classifyRuleRegionGroup(r) {
+  const scope = String(r?.currency_scope || "");
+  if (scope === "domestic_twd") return "國內";
+  if (
+    scope === "foreign_all" ||
+    scope === "foreign_physical" ||
+    scope === "foreign_online"
+  ) {
+    return "國外";
+  }
+  const regs = Array.isArray(r?.regions)
+    ? r.regions.map((x) => String(x).trim().toUpperCase()).filter(Boolean)
+    : [];
+  if (regs.length > 0) {
+    const onlyTW = regs.every((c) => c === "TW" || c === "台灣");
+    const hasNonTW = regs.some((c) => c !== "TW" && c !== "台灣");
+    if (onlyTW) return "國內";
+    if (hasNonTW && !regs.includes("TW")) return "國外";
+  }
+  const text = [
+    r?.plan_name || "",
+    r?.switch_plan_name || "",
+    r?.condition_summary || "",
+    ...(Array.isArray(r?.channel_tags) ? r.channel_tags : []),
+    r?.category || "",
+  ].join(" ");
+  const hitForeign = RULE_DETAIL_FOREIGN_KW.test(text);
+  const hitDomestic = RULE_DETAIL_DOMESTIC_KW.test(text);
+  if (hitForeign && !hitDomestic) return "國外";
+  if (hitDomestic && !hitForeign) return "國內";
+  return "其他";
+}
+
+/**
+ * Returns max fixed rate (%) for sorting, or -1 for non-fixed / formula reward rules.
+ */
+export function getRuleMaxFixedRate(r, params) {
+  if (r?.reward_mode && r.reward_mode !== "rate") return -1;
+  if (
+    r?.tier_overrides &&
+    typeof r.tier_overrides === "object" &&
+    !Array.isArray(r.tier_overrides) &&
+    !params?.tier_applied
+  ) {
+    const tierRates = Object.values(r.tier_overrides)
+      .map((t) => Number(t?.total_rate))
+      .filter((n) => Number.isFinite(n));
+    if (tierRates.length > 0) return Math.max(...tierRates);
+  }
+  const rate = params?.total_rate ?? r?.total_rate;
+  return rate !== undefined && rate !== null && Number.isFinite(Number(rate))
+    ? Number(rate)
+    : -1;
 }

@@ -7,8 +7,11 @@ import {
   summarizeAutopayGroups,
 } from "./billing.js";
 import {
+  RULE_REGION_GROUP_ORDER,
   TICKET_BRAND_TO_TOPUP_CHANNEL,
+  classifyRuleRegionGroup,
   formatCurrencyAmount,
+  getRuleMaxFixedRate,
   sortTicketsByBrandAndName,
 } from "./constants.js";
 import { put } from "./db.js";
@@ -18,17 +21,22 @@ import {
   initializeTicketTracking,
 } from "./ledger.js";
 import {
+  computeCardRulesBreakdown,
   computePeriodKey,
   computeUsedCapFromTransactions,
+  evaluateRegistrationStatus,
   resolveEffectiveRuleParams,
 } from "./reward-engine.js";
 import { openTxActionModal, renderGroupedTxListHtml } from "./ui-entry.js";
 
+const TX_BATCH_SIZE = 50;
+
 const billingState = {
   subTab: "records", // "records" | "rewards"
-  txCycle: "",
+  txCycle: "__ALL__",
   txInstrument: "",
   txKeyword: "",
+  txVisibleCount: TX_BATCH_SIZE,
   cycleFilter: "",
   expandedCardKeys: {},
   openAccordions: new Set(["tickets", "autopay", "cards", "inst"]),
@@ -185,12 +193,22 @@ function buildTicketAutoTopupCaps(ctx, ticket, anchorDate) {
       dueDay: card.due_day ?? bank?.default_due_day ?? null,
       anchorDate,
     });
+    const regStatus = rule.registration?.required
+      ? evaluateRegistrationStatus(
+          rule,
+          card,
+          anchorDate,
+          ctx.rawStores.rule_registrations || [],
+          { bank, cardsById: ctx.cardsById }
+        )
+      : null;
     items.push({
       rule,
       params,
       used: Math.round(used),
       capAmount: Number(params.cap_amount),
       periodLabel,
+      regStatus,
     });
   }
   return items;
@@ -202,7 +220,6 @@ function buildCardRewardSummaries(ctx, cycleKey) {
   const activeCards = Object.values(ctx.cardsById).filter(
     (c) => c && c.status === "active"
   );
-  const activePlans = ctx.appState.active_switch_plans || {};
   const consumedCardIds = new Set();
   const units = [];
 
@@ -231,109 +248,50 @@ function buildCardRewardSummaries(ctx, cycleKey) {
     });
   }
 
-  const allNonTopupRules = Object.values(ctx.rulesById).filter(
-    (r) => r && r.status !== "inactive" && r.category !== "auto_topup"
-  );
-
   const summaries = units.map((unit) => {
     const memberIdSet = new Set(unit.memberCards.map((c) => c.card_id));
-    const swKey = unit.primaryCard.switch_group_id || unit.primaryCard.card_id;
-    const activeSwitchIdOrName = unit.primaryCard.is_switchable
-      ? activePlans[swKey] || unit.primaryCard.card_tier_level || null
-      : null;
+    const breakdown = computeCardRulesBreakdown({
+      unitCards: unit.memberCards,
+      rules: ctx.rulesById,
+      banksById: ctx.banksById,
+      cardsById: ctx.cardsById,
+      switchPlans: ctx.switchPlans,
+      activeSwitchPlans: ctx.appState.active_switch_plans || {},
+      transactions: ctx.rawStores.transactions,
+      ruleRegistrations: ctx.rawStores.rule_registrations || [],
+      monthlyConditions: ctx.monthlyConditions || {},
+      twCalendarOverrides: ctx.twCalendarOverrides,
+      merchantCatalog: ctx.merchantCatalog,
+      merchantDisambiguation: ctx.merchantDisambiguation,
+      paymentChannelBankRestrictions: ctx.paymentChannelBankRestrictions,
+      fxRates: ctx.fxRates,
+      anchorDate,
+      capGroupLabels: ctx.capGroupLabels,
+    });
 
-    // Resolve human-readable switch plan label if using switch_plans
-    let activePlanLabel = activeSwitchIdOrName;
-    if (activeSwitchIdOrName && ctx.switchPlans?.[swKey]) {
-      const foundPlan = (ctx.switchPlans[swKey] || []).find(
-        (p) =>
-          p.plan_id === activeSwitchIdOrName || p.plan_name === activeSwitchIdOrName
-      );
-      if (foundPlan) activePlanLabel = foundPlan.plan_name;
-    }
-
-    const cardRules = allNonTopupRules
-      .filter((r) => (r.card_ids || []).some((cid) => memberIdSet.has(cid)))
-      .sort((a, b) => {
-        const aIsActive =
-          activeSwitchIdOrName &&
-          (a.switch_plan_id === activeSwitchIdOrName ||
-            a.switch_plan_name === activePlanLabel ||
-            a.plan_name === activePlanLabel)
-            ? 0
-            : 1;
-        const bIsActive =
-          activeSwitchIdOrName &&
-          (b.switch_plan_id === activeSwitchIdOrName ||
-            b.switch_plan_name === activePlanLabel ||
-            b.plan_name === activePlanLabel)
-            ? 0
-            : 1;
-        return aIsActive - bIsActive;
-      });
-
-    const seenPools = new Set();
-    const caps = [];
-    for (const rule of cardRules) {
-      const card =
-        unit.memberCards.find((c) => (rule.card_ids || []).includes(c.card_id)) ||
-        unit.primaryCard;
-      const bank = ctx.banksById[card.bank_id] || null;
-      const { params } = resolveEffectiveRuleParams(rule, card, bank);
-      if (params.cap_amount === null || params.cap_amount === undefined) continue;
-
-      const capPeriod = rule.cap_period || rule.reset_cycle || "unlimited";
-      const periodKey = computePeriodKey(capPeriod, anchorDate, card, bank, {
-        effectiveFrom: rule.effective_from,
-        effectiveUntil: rule.effective_until,
-      });
-      const poolKey = rule.cap_group_id || rule.rule_id;
-      if (seenPools.has(poolKey)) continue;
-      seenPools.add(poolKey);
-
-      const usage = computeUsedCapFromTransactions({
-        rule,
-        card,
-        bank,
-        periodKey,
-        transactions: ctx.rawStores.transactions,
-        cardsById: ctx.cardsById,
-        fxRates: ctx.fxRates,
-      });
-      const used =
-        params.cap_type === "reward"
-          ? rule.reward_mode === "fixed_per_tx" && !usage.usedRewardTwd
-            ? usage.usedFixedBonusTwd
-            : usage.usedRewardTwd
-          : usage.usedSpendTwd;
-
-      const groupLabel = rule.cap_group_id
-        ? ctx.capGroupLabels?.[rule.cap_group_id]
-        : null;
-      const capTitle = groupLabel || rule.plan_name;
-      const periodLabel = formatPeriodRangeLabel({
-        capPeriod,
-        periodKey,
-        statementDay: card.statement_day ?? bank?.default_statement_day ?? null,
-        dueDay: card.due_day ?? bank?.default_due_day ?? null,
+    const attachPeriodLabel = (entry) => ({
+      ...entry,
+      periodLabel: formatPeriodRangeLabel({
+        capPeriod: entry.capPeriod,
+        periodKey: entry.periodKey,
+        statementDay:
+          entry.card.statement_day ?? entry.bank?.default_statement_day ?? null,
+        dueDay: entry.card.due_day ?? entry.bank?.default_due_day ?? null,
         anchorDate,
-      });
-      const capAmt = Number(params.cap_amount);
-      const pct = capAmt > 0 ? Math.min(100, Math.round((used / capAmt) * 100)) : 0;
+      }),
+    });
 
-      caps.push({
-        title: capTitle,
-        rule,
-        params,
-        periodLabel,
-        used: Math.round(used),
-        capAmount: capAmt,
-        pct,
-      });
-    }
+    const sharedPools = breakdown.sharedPools.map(attachPeriodLabel);
+    const ruleItems = breakdown.ruleItems.map(attachPeriodLabel);
 
-    const totalUsedCaps = caps.reduce((acc, c) => acc + c.used, 0);
-    const maxPct = caps.reduce((m, c) => Math.max(m, c.pct), 0);
+    const maxPct = Math.max(
+      0,
+      ...sharedPools.map((p) => p.pct || 0),
+      ...ruleItems
+        .filter((it) => !it.isUnlimited && !it.isSharedPool)
+        .map((it) => it.pct || 0)
+    );
+
     const targetYm = cycleKey || today.slice(0, 7);
     let periodSpendTwd = 0;
     for (const tx of ctx.ledger.activeTransactions || []) {
@@ -357,10 +315,10 @@ function buildCardRewardSummaries(ctx, cycleKey) {
 
     return {
       ...unit,
-      activePlanLabel,
-      rulesCount: cardRules.length,
-      caps,
-      totalUsedCaps,
+      activePlanLabel: breakdown.activePlanLabel,
+      rulesCount: ruleItems.length,
+      sharedPools,
+      ruleItems,
       maxPct,
       periodSpendTwd: Math.round(periodSpendTwd),
     };
@@ -426,6 +384,120 @@ function getFilteredTransactions(ctx) {
     });
 }
 
+function buildBillingInstrumentOptions(ctx) {
+  const activeTxs = ctx.ledger?.activeTransactions || [];
+  const usedCardIds = new Set();
+  const usedSubIds = new Set();
+  for (const tx of activeTxs) {
+    if (tx?.card_id) usedCardIds.add(tx.card_id);
+    if (tx?.account_id) usedSubIds.add(tx.account_id);
+  }
+
+  const instOptions = [{ value: "", label: "全部" }];
+
+  // 2. Credit/Debit cards grouped by bank (bank with most active cards first)
+  const cardsByBankId = new Map();
+  const activeCountByBankId = new Map();
+  for (const card of Object.values(ctx.cardsById || {})) {
+    if (!card) continue;
+    const isActive = card.status === "active" && !card.is_cancelled;
+    if (!isActive && !usedCardIds.has(card.card_id)) continue;
+    if (isActive) {
+      activeCountByBankId.set(
+        card.bank_id,
+        (activeCountByBankId.get(card.bank_id) || 0) + 1
+      );
+    }
+    if (!cardsByBankId.has(card.bank_id)) cardsByBankId.set(card.bank_id, []);
+    cardsByBankId.get(card.bank_id).push(card);
+  }
+
+  const sortedBankIds = Array.from(cardsByBankId.keys()).sort((a, b) => {
+    const cntDiff =
+      (activeCountByBankId.get(b) || 0) - (activeCountByBankId.get(a) || 0);
+    if (cntDiff !== 0) return cntDiff;
+    const labelA = ctx.getBankShortName(a) || a;
+    const labelB = ctx.getBankShortName(b) || b;
+    return labelA.localeCompare(labelB, "zh-Hant");
+  });
+
+  for (const bankId of sortedBankIds) {
+    const bankGroupName = ctx.getBankShortName(bankId) || bankId || "其他銀行";
+    const bankCards = cardsByBankId.get(bankId).sort((a, b) => {
+      const aAct = a.status === "active" && !a.is_cancelled ? 0 : 1;
+      const bAct = b.status === "active" && !b.is_cancelled ? 0 : 1;
+      if (aAct !== bAct) return aAct - bAct;
+      return String(a.name || "").localeCompare(String(b.name || ""), "zh-Hant");
+    });
+    for (const card of bankCards) {
+      const inactiveHint =
+        card.status !== "active" || card.is_cancelled ? "（已停卡）" : "";
+      instOptions.push({
+        value: `card:${card.card_id}`,
+        label: `${card.name}${inactiveHint}`,
+        group: bankGroupName,
+      });
+    }
+  }
+
+  // 3. E-tickets sorted by brand order (悠遊卡 → iCASH → 一卡通), enabled or has history
+  const eligibleTickets = sortTicketsByBrandAndName(
+    Object.values(ctx.subAccountsById || {}).filter(
+      (s) =>
+        s &&
+        s.type === "e_ticket" &&
+        (Boolean(s.is_enabled) || usedSubIds.has(s.sub_account_id))
+    ),
+    ctx.ticketBrandOrder
+  );
+  for (const ticket of eligibleTickets) {
+    instOptions.push({
+      value: `sub:${ticket.sub_account_id}`,
+      label: ticket.name,
+      group: ticket.ticket_brand || "電子票證",
+    });
+  }
+
+  // 4. Cash & pass-through accounts
+  instOptions.push({
+    value: "__CASH__",
+    label: "💵 現金",
+    group: "現金／過渡帳戶",
+  });
+  const passthroughs = Object.values(ctx.subAccountsById || {})
+    .filter((s) => s && s.type === "pass_through_bill")
+    .sort((a, b) =>
+      String(a.name || "").localeCompare(String(b.name || ""), "zh-Hant")
+    );
+  for (const pt of passthroughs) {
+    instOptions.push({
+      value: `sub:${pt.sub_account_id}`,
+      label: pt.name,
+      group: "現金／過渡帳戶",
+    });
+  }
+
+  return instOptions;
+}
+
+function renderFilteredTxListHtml(ctx, filteredTxs) {
+  const visibleCount = Math.max(TX_BATCH_SIZE, billingState.txVisibleCount);
+  const visibleTxs = filteredTxs.slice(0, visibleCount);
+  const remaining = Math.max(0, filteredTxs.length - visibleTxs.length);
+  const listHtml = renderGroupedTxListHtml(ctx, visibleTxs, {
+    actionAttr: "data-bill-tx-action",
+  });
+  const moreHtml =
+    remaining > 0
+      ? `<div style="text-align:center;margin-top:8px;">
+          <button type="button" id="btn-bill-tx-more" class="btn btn-sm btn-soft" style="width:100%;">
+            載入更多（尚餘 ${remaining} 筆）
+          </button>
+        </div>`
+      : "";
+  return `${listHtml}${moreHtml}`;
+}
+
 function renderRecordsSubtabHtml(ctx, today) {
   const monthSet = new Set([today.slice(0, 7)]);
   for (const tx of ctx.ledger.activeTransactions || []) {
@@ -433,24 +505,7 @@ function renderRecordsSubtabHtml(ctx, today) {
   }
   const txMonths = Array.from(monthSet).sort((a, b) => b.localeCompare(a));
 
-  const instOptions = [
-    { value: "", label: "全部" },
-    { value: "__CASH__", label: "現金" },
-  ];
-  for (const card of Object.values(ctx.cardsById)) {
-    if (!card) continue;
-    instOptions.push({
-      value: `card:${card.card_id}`,
-      label: ctx.formatCardWithBank(card.card_id),
-    });
-  }
-  for (const sub of Object.values(ctx.subAccountsById)) {
-    if (!sub) continue;
-    instOptions.push({
-      value: `sub:${sub.sub_account_id}`,
-      label: sub.name,
-    });
-  }
+  const instOptions = buildBillingInstrumentOptions(ctx);
 
   const cycleLabel =
     billingState.txCycle === "__ALL__" ? "全部期間" : billingState.txCycle;
@@ -492,9 +547,7 @@ function renderRecordsSubtabHtml(ctx, today) {
         <h2 class="card-title">消費明細</h2>
         <span class="pill" id="bill-tx-count">${filteredTxs.length} 筆</span>
       </div>
-      <div id="bill-tx-list">${renderGroupedTxListHtml(ctx, filteredTxs, {
-        actionAttr: "data-bill-tx-action",
-      })}</div>
+      <div id="bill-tx-list">${renderFilteredTxListHtml(ctx, filteredTxs)}</div>
     </div>
   `,
   };
@@ -505,8 +558,8 @@ export function renderBillingTab(container, ctx) {
   if (billingState.cycleFilter === "") {
     billingState.cycleFilter = today.slice(0, 7);
   }
-  if (billingState.txCycle === "") {
-    billingState.txCycle = today.slice(0, 7);
+  if (!billingState.txCycle) {
+    billingState.txCycle = "__ALL__";
   }
   const cycleOptions = getCycleOptions(today);
   const selectedCycle =
@@ -617,10 +670,21 @@ export function renderBillingTab(container, ctx) {
                         : 0;
                     const fillCls = pct >= 95 ? "danger" : pct >= 75 ? "warn" : "";
                     const unit = capItem.params.cap_type === "reward" ? "回饋" : "消費";
+                    const regBadgeHtml = capItem.regStatus?.required
+                      ? `<span class="pill ${
+                          capItem.regStatus.eligible ? "pill-ok" : "pill-warn"
+                        }" style="flex-shrink:0;">${
+                          capItem.regStatus.eligible ? "已登錄" : "未登錄"
+                        }</span>`
+                      : "";
                     return `
                       <div class="cap-row">
                         <div class="cap-row-head">
-                          <span class="cap-row-title">${ctx.escapeHtml(capItem.rule.plan_name)}</span>
+                          <span style="min-width:0;display:inline-flex;align-items:center;gap:4px;">
+                            <span class="cap-row-title">${ctx.escapeHtml(
+                              capItem.rule.plan_name
+                            )}</span>${regBadgeHtml}
+                          </span>
                           <span class="cap-row-amt">${ctx.fmtNum(capItem.used)} / ${ctx.fmtNum(
                       capItem.capAmount
                     )} ${unit}</span>
@@ -810,50 +874,183 @@ export function renderBillingTab(container, ctx) {
                       ${
                         isOpen
                           ? `<div class="card-summary-detail">
-                              ${
-                                cs.caps.length === 0
-                                  ? `<div class="muted">此卡目前無上限規則（共 ${cs.rulesCount} 條無上限基本／加碼規則）。</div>`
-                                  : cs.caps
-                                      .map((capItem) => {
+                              ${(() => {
+                                const sharedHtml =
+                                  cs.sharedPools.length > 0
+                                    ? `<div class="card-shared-pool-box">
+                                        ${cs.sharedPools
+                                          .map((pool) => {
+                                            const fillCls =
+                                              pool.pct >= 95
+                                                ? "danger"
+                                                : pool.pct >= 75
+                                                ? "warn"
+                                                : "";
+                                            const unit =
+                                              pool.capType === "reward"
+                                                ? "回饋"
+                                                : "消費";
+                                            return `
+                                              <div class="cap-row">
+                                                <div class="cap-row-head">
+                                                  <span class="cap-row-title">共用上限池：${ctx.escapeHtml(
+                                                    pool.title
+                                                  )}</span>
+                                                  <span class="cap-row-amt">${ctx.fmtNum(
+                                                    pool.used
+                                                  )} / ${ctx.fmtNum(
+                                              pool.capAmount
+                                            )} ${unit}</span>
+                                                </div>
+                                                <div class="progress-track">
+                                                  <div class="progress-fill ${fillCls}" style="width:${
+                                              pool.pct
+                                            }%"></div>
+                                                </div>
+                                                <div class="cap-row-foot">
+                                                  <span>${ctx.escapeHtml(
+                                                    pool.periodLabel
+                                                  )}</span>
+                                                  <span>${pool.pct}%</span>
+                                                </div>
+                                              </div>`;
+                                          })
+                                          .join("")}
+                                      </div>`
+                                    : "";
+
+                                if (cs.ruleItems.length === 0) {
+                                  return `${sharedHtml}<div class="muted">目前無有效回饋規則。</div>`;
+                                }
+
+                                const grouped = { 國內: [], 國外: [], 其他: [] };
+                                for (const item of cs.ruleItems) {
+                                  const grp = classifyRuleRegionGroup(item.rule);
+                                  const sortRate = getRuleMaxFixedRate(
+                                    item.rule,
+                                    item.params
+                                  );
+                                  const isFixedRate =
+                                    (!item.rule.reward_mode ||
+                                      item.rule.reward_mode === "rate") &&
+                                    sortRate >= 0;
+                                  grouped[grp].push({
+                                    item,
+                                    isFixedRate,
+                                    sortRate,
+                                  });
+                                }
+
+                                const sectionsHtml = RULE_REGION_GROUP_ORDER.map(
+                                  (grpName) => {
+                                    const list = grouped[grpName];
+                                    if (!list || list.length === 0) return "";
+                                    list.sort((a, b) => {
+                                      if (a.isFixedRate !== b.isFixedRate) {
+                                        return a.isFixedRate ? -1 : 1;
+                                      }
+                                      if (b.sortRate !== a.sortRate) {
+                                        return b.sortRate - a.sortRate;
+                                      }
+                                      if (
+                                        a.item.isCurrentSwitchPlan !==
+                                        b.item.isCurrentSwitchPlan
+                                      ) {
+                                        return a.item.isCurrentSwitchPlan ? -1 : 1;
+                                      }
+                                      return String(a.item.title || "").localeCompare(
+                                        String(b.item.title || ""),
+                                        "zh-Hant"
+                                      );
+                                    });
+
+                                    const rowsHtml = list
+                                      .map(({ item }) => {
+                                        const curBadge = item.isCurrentSwitchPlan
+                                          ? '<span class="pill pill-accent" style="flex-shrink:0;">目前方案</span>'
+                                          : "";
+                                        const tierSuffix = item.params
+                                          .tier_applied
+                                          ? ` · ${ctx.escapeHtml(
+                                              item.params.tier_applied
+                                            )}`
+                                          : "";
+                                        if (item.isUnlimited || item.isSharedPool) {
+                                          const tagText = item.isUnlimited
+                                            ? "無上限"
+                                            : "(共用池)";
+                                          const cumPrefix = item.isUnlimited
+                                            ? "本期累積"
+                                            : "個別累積";
+                                          return `
+                                            <div class="cap-row-unlimited">
+                                              <div class="cap-row-head">
+                                                <span style="min-width:0;display:inline-flex;align-items:center;gap:4px;">
+                                                  <span class="cap-row-title">${ctx.escapeHtml(
+                                                    item.title
+                                                  )}</span>${curBadge}
+                                                </span>
+                                                <span class="cap-row-amt muted">${tagText}</span>
+                                              </div>
+                                              <div class="cap-row-foot">
+                                                <span>${cumPrefix} NT$${ctx.fmtNum(
+                                                  item.usedSpendTwd
+                                                )} · 預估回饋 NT$${ctx.fmtNum(
+                                                  item.usedRewardTwd
+                                                )}${tierSuffix}</span>
+                                                <span>${ctx.escapeHtml(
+                                                  item.periodLabel
+                                                )}</span>
+                                              </div>
+                                            </div>`;
+                                        }
+
                                         const fillCls =
-                                          capItem.pct >= 95
+                                          item.pct >= 95
                                             ? "danger"
-                                            : capItem.pct >= 75
+                                            : item.pct >= 75
                                             ? "warn"
                                             : "";
                                         const unit =
-                                          capItem.params.cap_type === "reward"
+                                          item.params.cap_type === "reward" ||
+                                          item.rule.reward_mode === "fixed_per_tx"
                                             ? "回饋"
                                             : "消費";
                                         return `
                                           <div class="cap-row">
                                             <div class="cap-row-head">
-                                              <span class="cap-row-title">${ctx.escapeHtml(
-                                                capItem.title
-                                              )}</span>
+                                              <span style="min-width:0;display:inline-flex;align-items:center;gap:4px;">
+                                                <span class="cap-row-title">${ctx.escapeHtml(
+                                                  item.title
+                                                )}</span>${curBadge}
+                                              </span>
                                               <span class="cap-row-amt">${ctx.fmtNum(
-                                                capItem.used
-                                              )} / ${ctx.fmtNum(capItem.capAmount)} ${unit}</span>
+                                                item.used
+                                              )} / ${ctx.fmtNum(
+                                          item.capAmount
+                                        )} ${unit}</span>
                                             </div>
                                             <div class="progress-track">
                                               <div class="progress-fill ${fillCls}" style="width:${
-                                          capItem.pct
+                                          item.pct
                                         }%"></div>
                                             </div>
                                             <div class="cap-row-foot">
-                                              <span>${ctx.escapeHtml(capItem.periodLabel)}${
-                                          capItem.params.tier_applied
-                                            ? ` · ${ctx.escapeHtml(
-                                                capItem.params.tier_applied
-                                              )}`
-                                            : ""
-                                        }</span>
-                                              <span>${capItem.pct}%</span>
+                                              <span>${ctx.escapeHtml(
+                                                item.periodLabel
+                                              )}${tierSuffix}</span>
+                                              <span>${item.pct}%</span>
                                             </div>
                                           </div>`;
                                       })
-                                      .join("")
-                              }
+                                      .join("");
+
+                                    return `<div class="card-rule-group-head">${grpName}（${list.length}）</div>${rowsHtml}`;
+                                  }
+                                ).join("");
+
+                                return `${sharedHtml}${sectionsHtml}`;
+                              })()}
                             </div>`
                           : ""
                       }
@@ -873,54 +1070,85 @@ export function renderBillingTab(container, ctx) {
         ${
           activePlans.length === 0
             ? `<div class="muted">目前無進行中分期計畫。</div>`
-            : activePlans
-                .map((plan) => {
-                  const planEvents = ctx.rawStores.installment_events
-                    .filter((e) => e.plan_id === plan.plan_id)
-                    .sort((a, b) => (a.period_index || 999) - (b.period_index || 999));
-                  const rem = computeRemainingInstallmentPrincipal([plan], planEvents, {
-                    asOfDate: today,
-                  });
-                  const cName = ctx.cardsById[plan.card_id]
-                    ? ctx.formatCardWithBank(plan.card_id)
-                    : plan.card_id;
-                  return `
-                    <div class="reg-group">
-                      <div class="card-header" style="margin-bottom:4px;">
-                        <strong>${ctx.escapeHtml(cName)} (${plan.periods}期)</strong>
-                        <span class="muted">剩餘 ${ctx.escapeHtml(
-                          formatCurrencyAmount(rem, "TWD")
-                        )}</span>
-                      </div>
-                      ${planEvents
-                        .map((ev) => {
-                          const effStatus = resolveInstallmentEventStatus(
-                            ev,
-                            today
-                          );
-                          const dueHint = ev.due_date
-                            ? ` ${ev.due_date.slice(5).replace("-", "/")}`
-                            : "";
-                          const statusBadge =
-                            effStatus === "paid"
-                              ? '<span class="pill pill-ok">已結清</span>'
-                              : effStatus === "cancelled"
-                              ? '<span class="pill">已取消</span>'
-                              : `<span class="pill">待繳${ctx.escapeHtml(
-                                  dueHint
-                                )}</span>`;
-                          return `
-                        <div class="list-row" style="padding:4px 0;">
-                          <span class="muted">第 ${ev.period_index ?? "-"} 期（${ctx.escapeHtml(
-                            ev.cycle_key
-                          )}）· NT$${ctx.fmtNum(ev.principal_amount)}</span>
-                          ${statusBadge}
-                        </div>`;
-                        })
-                        .join("")}
-                    </div>`;
-                })
-                .join("")
+            : (() => {
+                const txById = new Map(
+                  (ctx.rawStores.transactions || [])
+                    .filter(Boolean)
+                    .map((t) => [t.tx_id, t])
+                );
+                return activePlans
+                  .map((plan) => {
+                    const planEvents = ctx.rawStores.installment_events
+                      .filter((e) => e.plan_id === plan.plan_id)
+                      .sort(
+                        (a, b) =>
+                          (a.period_index || 999) - (b.period_index || 999)
+                      );
+                    const rem = computeRemainingInstallmentPrincipal(
+                      [plan],
+                      planEvents,
+                      {
+                        asOfDate: today,
+                        activeTransactions: ctx.ledger.activeTransactions,
+                      }
+                    );
+                    const paidCount = planEvents.filter(
+                      (ev) => resolveInstallmentEventStatus(ev, today) === "paid"
+                    ).length;
+                    const parentTx = txById.get(plan.tx_id) || null;
+                    const merchantTitle =
+                      parentTx?.merchant || parentTx?.note || "分期消費";
+                    const cName = ctx.cardsById[plan.card_id]
+                      ? ctx.formatCardWithBank(plan.card_id)
+                      : plan.card_id;
+                    return `
+                      <details class="reg-group inst-plan-details">
+                        <summary class="inst-plan-summary">
+                          <div style="min-width:0;">
+                            <strong>${ctx.escapeHtml(merchantTitle)}</strong>
+                            <div class="muted" style="font-size:11px;">
+                              ${ctx.escapeHtml(cName)} · 已結 ${paidCount}/${plan.periods} 期
+                            </div>
+                          </div>
+                          <span class="inst-plan-rem">
+                            <span>剩餘 ${ctx.escapeHtml(
+                              formatCurrencyAmount(rem, "TWD")
+                            )}</span>
+                            <span class="muted">▾</span>
+                          </span>
+                        </summary>
+                        <div style="margin-top:6px;border-top:1px solid var(--border);padding-top:4px;">
+                          ${planEvents
+                            .map((ev) => {
+                              const effStatus = resolveInstallmentEventStatus(
+                                ev,
+                                today
+                              );
+                              const dueHint = ev.due_date
+                                ? ` ${ev.due_date.slice(5).replace("-", "/")}`
+                                : "";
+                              const statusBadge =
+                                effStatus === "paid"
+                                  ? '<span class="pill pill-ok">已結清</span>'
+                                  : effStatus === "cancelled"
+                                  ? '<span class="pill">已取消</span>'
+                                  : `<span class="pill">待繳${ctx.escapeHtml(
+                                      dueHint
+                                    )}</span>`;
+                              return `
+                            <div class="list-row" style="padding:4px 0;">
+                              <span class="muted">第 ${ev.period_index ?? "-"} 期（${ctx.escapeHtml(
+                                ev.cycle_key
+                              )}）· NT$${ctx.fmtNum(ev.principal_amount)}</span>
+                              ${statusBadge}
+                            </div>`;
+                            })
+                            .join("")}
+                        </div>
+                      </details>`;
+                  })
+                  .join("");
+              })()
         }
       </div>
     </details>
@@ -997,7 +1225,7 @@ export function renderBillingTab(container, ctx) {
   });
 
   if (billingState.subTab === "records") {
-    const bindTxActions = () => {
+    const bindTxListHandlers = () => {
       const txMap = new Map(
         (ctx.ledger.activeTransactions || []).map((t) => [t.tx_id, t])
       );
@@ -1007,8 +1235,21 @@ export function renderBillingTab(container, ctx) {
           if (tx) openTxActionModal(ctx, tx);
         });
       });
+      container
+        .querySelector("#btn-bill-tx-more")
+        ?.addEventListener("click", () => {
+          billingState.txVisibleCount += TX_BATCH_SIZE;
+          const listEl = container.querySelector("#bill-tx-list");
+          if (listEl) {
+            listEl.innerHTML = renderFilteredTxListHtml(
+              ctx,
+              getFilteredTransactions(ctx)
+            );
+            bindTxListHandlers();
+          }
+        });
     };
-    bindTxActions();
+    bindTxListHandlers();
 
     container
       .querySelector("#btn-bill-tx-cycle")
@@ -1022,6 +1263,7 @@ export function renderBillingTab(container, ctx) {
           selectedValue: billingState.txCycle,
           onSelect: (val) => {
             billingState.txCycle = val;
+            billingState.txVisibleCount = TX_BATCH_SIZE;
             ctx.renderActiveTab();
           },
         });
@@ -1035,21 +1277,21 @@ export function renderBillingTab(container, ctx) {
           selectedValue: billingState.txInstrument,
           onSelect: (val) => {
             billingState.txInstrument = val;
+            billingState.txVisibleCount = TX_BATCH_SIZE;
             ctx.renderActiveTab();
           },
         });
       });
     container.querySelector("#bill-tx-kw")?.addEventListener("input", (e) => {
       billingState.txKeyword = e.target.value;
+      billingState.txVisibleCount = TX_BATCH_SIZE;
       const listEl = container.querySelector("#bill-tx-list");
       const countEl = container.querySelector("#bill-tx-count");
       const filtered = getFilteredTransactions(ctx);
       if (countEl) countEl.textContent = `${filtered.length} 筆`;
       if (listEl) {
-        listEl.innerHTML = renderGroupedTxListHtml(ctx, filtered, {
-          actionAttr: "data-bill-tx-action",
-        });
-        bindTxActions();
+        listEl.innerHTML = renderFilteredTxListHtml(ctx, filtered);
+        bindTxListHandlers();
       }
     });
     return;

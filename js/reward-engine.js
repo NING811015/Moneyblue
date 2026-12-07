@@ -27,6 +27,7 @@ const CURRENCY_TO_DEFAULT_REGION = {
   SGD: "SG",
   HKD: "HK_MO",
   VND: "VN",
+  CNY: "CN",
   USD: "US",
   EUR: "EEA",
   GBP: "GB",
@@ -2403,5 +2404,524 @@ export function evaluateCardRecommendations({
     allUnverifiedCount: unverifiedList.length,
     groupedVerifiedCount: mergedVerified.length,
     groupedUnverifiedCount: mergedUnverified.length,
+  };
+}
+
+function resolveSwitchPlanSelection(card, cardRules = [], switchPlans = {}, rawSelection = null) {
+  if (!card || !rawSelection) {
+    return { planId: null, planLabel: rawSelection || null };
+  }
+  const activeSwitchKey = card.switch_group_id || card.card_id;
+  const groupSwitchPlans = Array.isArray(switchPlans?.[activeSwitchKey])
+    ? switchPlans[activeSwitchKey]
+    : [];
+  const metaMatch = groupSwitchPlans.find(
+    (p) => p && (p.plan_id === rawSelection || p.plan_name === rawSelection)
+  );
+  if (metaMatch) {
+    return {
+      planId: metaMatch.plan_id || rawSelection,
+      planLabel: metaMatch.plan_name || metaMatch.plan_id,
+    };
+  }
+  const ruleMatch = cardRules.find(
+    (r) =>
+      r.switch_plan_id === rawSelection ||
+      r.switch_plan_name === rawSelection ||
+      r.rule_id === rawSelection ||
+      r.plan_name === rawSelection
+  );
+  if (ruleMatch) {
+    return {
+      planId: ruleMatch.switch_plan_id || rawSelection,
+      planLabel:
+        ruleMatch.switch_plan_name || ruleMatch.plan_name || rawSelection,
+    };
+  }
+  return { planId: rawSelection, planLabel: rawSelection };
+}
+
+function doesRuleBelongToSwitchPlan(rule, planId, planLabel, cardHasSwitchPlanIds) {
+  if (!planId && !planLabel) return false;
+  if (cardHasSwitchPlanIds) {
+    if (!rule.switch_plan_id) return false;
+    return (
+      rule.switch_plan_id === planId ||
+      (planLabel && rule.switch_plan_name === planLabel)
+    );
+  }
+  return (
+    (planId && rule.rule_id === planId) ||
+    (planLabel && rule.plan_name === planLabel)
+  );
+}
+
+/**
+ * Resolves the switch-plan, primary matched rule, and estimated TWD reward snapshot
+ * at transaction entry or edit time (Phase 2B-3.12, D-35).
+ */
+export function resolveTransactionRewardSnapshot({
+  card,
+  bank = null,
+  rules = {},
+  switchPlans = {},
+  activeSwitchPlans = {},
+  activeSwitchPlanId = undefined,
+  transactions = [],
+  ruleRegistrations = [],
+  monthlyConditions = {},
+  twCalendarOverrides = DEFAULT_TW_CALENDAR_OVERRIDES,
+  merchantCatalog = [],
+  merchantDisambiguation = MERCHANT_DISAMBIGUATION,
+  paymentChannelBankRestrictions = PAYMENT_CHANNEL_BANK_RESTRICTIONS,
+  cardsById = {},
+  fxRates = DEFAULT_FX_RATES,
+  amount,
+  currency = "TWD",
+  region = null,
+  txDate,
+  postedDate = null,
+  billingCycleOverride = null,
+  paymentChannel = "實體卡",
+  channelMode = "physical",
+  isOverseasAcquirer = false,
+  merchant = "",
+  isInstallment = false,
+  installmentPeriods = 1,
+  roundingMode = "floor",
+} = {}) {
+  const numAmt = Number(amount);
+  if (!card || !Number.isFinite(numAmt) || numAmt <= 0 || !txDate) {
+    return {
+      active_switch_plan_id: null,
+      matched_rule_id: null,
+      recorded_reward_twd: null,
+    };
+  }
+
+  const cardRules = Object.values(rules || {}).filter(
+    (r) =>
+      r &&
+      r.status !== "inactive" &&
+      r.category !== "auto_topup" &&
+      !r.reference_only &&
+      (r.card_ids || []).includes(card.card_id)
+  );
+
+  const activeSwitchKey = card.switch_group_id || card.card_id;
+  const rawPlanSelection =
+    activeSwitchPlanId !== undefined
+      ? activeSwitchPlanId
+      : card.is_switchable
+      ? activeSwitchPlans?.[activeSwitchKey] ?? card.card_tier_level ?? null
+      : null;
+  const { planId, planLabel } = card.is_switchable
+    ? resolveSwitchPlanSelection(card, cardRules, switchPlans, rawPlanSelection)
+    : { planId: null, planLabel: null };
+  const cardHasSwitchPlanIds = cardRules.some((r) => Boolean(r.switch_plan_id));
+
+  const eligibleRules =
+    card.is_switchable && planId
+      ? cardRules.filter((r) => {
+          const isSwitchRule = cardHasSwitchPlanIds
+            ? Boolean(r.switch_plan_id)
+            : Boolean(
+                !r.is_stackable_independent &&
+                  r.category !== "general" &&
+                  !String(r.plan_name || "").includes("基礎")
+              );
+          if (!isSwitchRule) return true;
+          return doesRuleBelongToSwitchPlan(
+            r,
+            planId,
+            planLabel,
+            cardHasSwitchPlanIds
+          );
+        })
+      : cardRules;
+
+  const resolvedRegion =
+    region || CURRENCY_TO_DEFAULT_REGION[currency] || "TW";
+  const exclusiveMatches = [];
+  const independentMatches = [];
+
+  for (const rule of eligibleRules) {
+    const res = calculateRuleReward({
+      rule,
+      card,
+      bank,
+      amount: numAmt,
+      currency,
+      region: resolvedRegion,
+      txDate,
+      postedDate,
+      billingCycleOverride,
+      paymentChannel,
+      channelMode,
+      isOverseasAcquirer,
+      merchant,
+      isAutoTopup: false,
+      isInstallment,
+      installmentPeriods,
+      fxRates,
+      transactions,
+      ruleRegistrations,
+      monthlyConditions,
+      twCalendarOverrides,
+      merchantCatalog,
+      merchantDisambiguation,
+      paymentChannelBankRestrictions,
+      cardsById,
+      roundingMode,
+    });
+    if (!res.matched || res.reference_only) continue;
+    const entry = { rule, res };
+    if (rule.is_stackable_independent) independentMatches.push(entry);
+    else exclusiveMatches.push(entry);
+  }
+
+  exclusiveMatches.sort((a, b) => {
+    const rDiff = Number(b.res.reward_twd || 0) - Number(a.res.reward_twd || 0);
+    if (rDiff !== 0) return rDiff;
+    const rateDiff =
+      Number(b.res.effective_total_rate || 0) -
+      Number(a.res.effective_total_rate || 0);
+    if (rateDiff !== 0) return rateDiff;
+    const aSwitch = a.rule.switch_plan_id ? 0 : 1;
+    const bSwitch = b.rule.switch_plan_id ? 0 : 1;
+    if (aSwitch !== bSwitch) return aSwitch - bSwitch;
+    return String(a.rule.rule_id).localeCompare(String(b.rule.rule_id));
+  });
+
+  const bestExclusive = exclusiveMatches[0] || null;
+  const primary = bestExclusive || independentMatches[0] || null;
+  const totalReward =
+    (bestExclusive ? Number(bestExclusive.res.reward_twd || 0) : 0) +
+    independentMatches.reduce(
+      (sum, item) => sum + Number(item.res.reward_twd || 0),
+      0
+    );
+
+  return {
+    active_switch_plan_id: card.is_switchable ? planId ?? null : null,
+    matched_rule_id: primary ? primary.rule.rule_id : null,
+    recorded_reward_twd: primary ? Math.round(totalReward) : 0,
+  };
+}
+
+/**
+ * Computes Tab 3 per-card breakdown across ALL active non-auto-topup rules
+ * (including switch-card plans and unlimited rules), deduplicating shared cap_group_id
+ * pools without double-counting legacy or snapshotted transactions across plans (D-35).
+ */
+export function computeCardRulesBreakdown({
+  unitCards = [],
+  rules = {},
+  banksById = {},
+  cardsById = {},
+  switchPlans = {},
+  activeSwitchPlans = {},
+  transactions = [],
+  ruleRegistrations = [],
+  monthlyConditions = {},
+  twCalendarOverrides = DEFAULT_TW_CALENDAR_OVERRIDES,
+  merchantCatalog = [],
+  merchantDisambiguation = MERCHANT_DISAMBIGUATION,
+  paymentChannelBankRestrictions = PAYMENT_CHANNEL_BANK_RESTRICTIONS,
+  fxRates = DEFAULT_FX_RATES,
+  anchorDate,
+  capGroupLabels = {},
+} = {}) {
+  if (!Array.isArray(unitCards) || unitCards.length === 0) {
+    return {
+      activePlanId: null,
+      activePlanLabel: null,
+      sharedPools: [],
+      ruleItems: [],
+    };
+  }
+
+  const primaryCard = unitCards[0];
+  const memberIdSet = new Set(unitCards.map((c) => c.card_id));
+  const unitRules = Object.values(rules || {}).filter(
+    (r) =>
+      r &&
+      r.status !== "inactive" &&
+      r.category !== "auto_topup" &&
+      (r.card_ids || []).some((cid) => memberIdSet.has(cid))
+  );
+
+  const activeSwitchKey = primaryCard.switch_group_id || primaryCard.card_id;
+  const rawPlanSelection = primaryCard.is_switchable
+    ? activeSwitchPlans?.[activeSwitchKey] ?? primaryCard.card_tier_level ?? null
+    : null;
+  const { planId: activePlanId, planLabel: activePlanLabel } =
+    primaryCard.is_switchable
+      ? resolveSwitchPlanSelection(
+          primaryCard,
+          unitRules,
+          switchPlans,
+          rawPlanSelection
+        )
+      : { planId: null, planLabel: null };
+  const cardHasSwitchPlanIds = unitRules.some((r) => Boolean(r.switch_plan_id));
+
+  const ruleItems = [];
+  const metaById = new Map();
+  const cappedGroupCounts = new Map();
+
+  for (const rule of unitRules) {
+    const card =
+      unitCards.find((c) => (rule.card_ids || []).includes(c.card_id)) ||
+      primaryCard;
+    const bank = banksById?.[card.bank_id] || null;
+    const { params } = resolveEffectiveRuleParams(rule, card, bank);
+    const hasCap =
+      params.cap_amount !== null && params.cap_amount !== undefined;
+    const capPeriod = rule.cap_period || rule.reset_cycle || "unlimited";
+    const periodKey = computePeriodKey(capPeriod, anchorDate, card, bank, {
+      effectiveFrom: rule.effective_from,
+      effectiveUntil: rule.effective_until,
+    });
+    const capGroupId = hasCap && rule.cap_group_id ? rule.cap_group_id : null;
+    if (capGroupId) {
+      cappedGroupCounts.set(
+        capGroupId,
+        (cappedGroupCounts.get(capGroupId) || 0) + 1
+      );
+    }
+
+    const isCurrentSwitchPlan = Boolean(
+      activePlanId &&
+        doesRuleBelongToSwitchPlan(
+          rule,
+          activePlanId,
+          activePlanLabel,
+          cardHasSwitchPlanIds
+        )
+    );
+
+    const item = {
+      rule,
+      card,
+      bank,
+      params,
+      title: rule.plan_name || rule.rule_id,
+      capPeriod,
+      periodKey,
+      isUnlimited: !hasCap,
+      capAmount: hasCap ? Number(params.cap_amount) : null,
+      capGroupId,
+      sharedPoolKey: null,
+      isSharedPool: false,
+      isCurrentSwitchPlan,
+      usedSpendTwd: 0,
+      usedRewardTwd: 0,
+      used: 0,
+      pct: 0,
+    };
+    ruleItems.push(item);
+    metaById.set(rule.rule_id, item);
+  }
+
+  const sharedPoolsByKey = new Map();
+  for (const item of ruleItems) {
+    if (!item.capGroupId) continue;
+    if ((cappedGroupCounts.get(item.capGroupId) || 0) < 2) continue;
+    item.sharedPoolKey = item.capGroupId;
+    item.isSharedPool = true;
+    if (!sharedPoolsByKey.has(item.capGroupId)) {
+      sharedPoolsByKey.set(item.capGroupId, {
+        poolKey: item.capGroupId,
+        title: capGroupLabels?.[item.capGroupId] || item.rule.plan_name,
+        rule: item.rule,
+        card: item.card,
+        bank: item.bank,
+        params: item.params,
+        capPeriod: item.capPeriod,
+        periodKey: item.periodKey,
+        capAmount: item.capAmount,
+        capType: item.params.cap_type || "spend",
+        usedSpendTwd: 0,
+        usedRewardTwd: 0,
+        used: 0,
+        pct: 0,
+      });
+    }
+  }
+
+  const { activeTransactions } = projectLedgerState(transactions || []);
+  for (const tx of activeTransactions) {
+    if (!tx || !memberIdSet.has(tx.card_id)) continue;
+    const kind = tx.transaction_kind;
+    if (
+      kind !== "purchase" &&
+      kind !== "refund" &&
+      kind !== "ticket_topup" &&
+      kind !== "bill_settlement"
+    ) {
+      continue;
+    }
+    const txCard = cardsById?.[tx.card_id] || unitCards.find((c) => c.card_id === tx.card_id) || primaryCard;
+    const txBank = banksById?.[txCard.bank_id] || null;
+    const isRefund = kind === "refund";
+    const fxRate = Number(fxRates?.[tx.currency || "TWD"] ?? 1);
+    const txSpendTwd = Number(tx.amount || 0) * fxRate;
+
+    let attributedMeta = null;
+    let txRewardTwd = 0;
+
+    if (tx.matched_rule_id && metaById.has(tx.matched_rule_id)) {
+      attributedMeta = metaById.get(tx.matched_rule_id);
+      if (
+        typeof tx.recorded_reward_twd === "number" &&
+        Number.isFinite(tx.recorded_reward_twd)
+      ) {
+        txRewardTwd = tx.recorded_reward_twd;
+      } else {
+        const rate = Number(
+          attributedMeta.params.total_rate ?? attributedMeta.rule.total_rate ?? 0
+        );
+        const est = Math.floor((Math.abs(txSpendTwd) * rate) / 100);
+        txRewardTwd = isRefund ? -est : est;
+      }
+    } else if (kind !== "ticket_topup") {
+      // Legacy transaction without matched_rule_id: infer at most ONE best matching rule
+      const absAmt = Math.abs(Number(tx.amount || 0));
+      const txCur = tx.currency || "TWD";
+      const txReg = tx.region || CURRENCY_TO_DEFAULT_REGION[txCur] || "TW";
+      const candidates = [];
+
+      for (const meta of ruleItems) {
+        if (meta.rule.reference_only) continue;
+        if (!(meta.rule.card_ids || []).includes(tx.card_id)) continue;
+        if (
+          tx.active_switch_plan_id &&
+          meta.rule.switch_plan_id &&
+          meta.rule.switch_plan_id !== tx.active_switch_plan_id
+        ) {
+          continue;
+        }
+        const res = calculateRuleReward({
+          rule: meta.rule,
+          card: txCard,
+          bank: txBank,
+          amount: absAmt > 0 ? absAmt : 0,
+          currency: txCur,
+          region: txReg,
+          txDate: tx.transaction_date,
+          postedDate: tx.posted_date || null,
+          billingCycleOverride: tx.billing_cycle_override || null,
+          paymentChannel: tx.payment_channel || "實體卡",
+          channelMode: tx.channel_mode || "physical",
+          isOverseasAcquirer: Boolean(tx.is_overseas_acquirer),
+          merchant: tx.merchant || "",
+          isAutoTopup: false,
+          fxRates,
+          transactions: [],
+          ruleRegistrations,
+          monthlyConditions,
+          twCalendarOverrides,
+          merchantCatalog,
+          merchantDisambiguation,
+          paymentChannelBankRestrictions,
+          cardsById,
+        });
+        if (!res.matched || res.reference_only) continue;
+        candidates.push({ meta, res });
+      }
+
+      if (candidates.length > 0) {
+        candidates.sort((a, b) => {
+          const exclA = a.meta.rule.is_stackable_independent ? 1 : 0;
+          const exclB = b.meta.rule.is_stackable_independent ? 1 : 0;
+          if (exclA !== exclB) return exclA - exclB;
+          const rDiff =
+            Number(b.res.reward_twd || 0) - Number(a.res.reward_twd || 0);
+          if (rDiff !== 0) return rDiff;
+          const rateDiff =
+            Number(b.res.effective_total_rate || 0) -
+            Number(a.res.effective_total_rate || 0);
+          if (rateDiff !== 0) return rateDiff;
+          if (a.meta.isCurrentSwitchPlan !== b.meta.isCurrentSwitchPlan) {
+            return a.meta.isCurrentSwitchPlan ? -1 : 1;
+          }
+          const nonSwA = a.meta.rule.switch_plan_id ? 1 : 0;
+          const nonSwB = b.meta.rule.switch_plan_id ? 1 : 0;
+          if (nonSwA !== nonSwB) return nonSwA - nonSwB;
+          return String(a.meta.rule.rule_id).localeCompare(
+            String(b.meta.rule.rule_id)
+          );
+        });
+        attributedMeta = candidates[0].meta;
+        const bestReward = Number(candidates[0].res.reward_twd || 0);
+        txRewardTwd = isRefund ? -Math.abs(bestReward) : bestReward;
+      }
+    }
+
+    if (!attributedMeta) continue;
+
+    const txMetaPeriod = computePeriodKey(
+      attributedMeta.capPeriod,
+      tx.transaction_date,
+      txCard,
+      txBank,
+      {
+        postedDate: tx.posted_date || null,
+        billingCycleOverride: tx.billing_cycle_override || null,
+        effectiveFrom: attributedMeta.rule.effective_from,
+        effectiveUntil: attributedMeta.rule.effective_until,
+      }
+    );
+    if (txMetaPeriod === attributedMeta.periodKey) {
+      attributedMeta.usedSpendTwd += txSpendTwd;
+      attributedMeta.usedRewardTwd += txRewardTwd;
+    }
+
+    if (attributedMeta.sharedPoolKey) {
+      const pool = sharedPoolsByKey.get(attributedMeta.sharedPoolKey);
+      if (pool) {
+        const txPoolPeriod = computePeriodKey(
+          pool.capPeriod,
+          tx.transaction_date,
+          txCard,
+          txBank,
+          {
+            postedDate: tx.posted_date || null,
+            billingCycleOverride: tx.billing_cycle_override || null,
+            effectiveFrom: pool.rule.effective_from,
+            effectiveUntil: pool.rule.effective_until,
+          }
+        );
+        if (txPoolPeriod === pool.periodKey) {
+          pool.usedSpendTwd += txSpendTwd;
+          pool.usedRewardTwd += txRewardTwd;
+        }
+      }
+    }
+  }
+
+  const finalizeBucket = (entry) => {
+    entry.usedSpendTwd = Math.max(0, Math.round(entry.usedSpendTwd));
+    entry.usedRewardTwd = Math.max(0, Math.round(entry.usedRewardTwd));
+    const isRewardCap =
+      entry.params?.cap_type === "reward" ||
+      entry.rule?.reward_mode === "fixed_per_tx";
+    entry.used = isRewardCap ? entry.usedRewardTwd : entry.usedSpendTwd;
+    entry.pct =
+      entry.capAmount && entry.capAmount > 0
+        ? Math.min(100, Math.round((entry.used / entry.capAmount) * 100))
+        : 0;
+  };
+
+  for (const item of ruleItems) finalizeBucket(item);
+  const sharedPools = Array.from(sharedPoolsByKey.values());
+  for (const pool of sharedPools) finalizeBucket(pool);
+
+  return {
+    activePlanId,
+    activePlanLabel,
+    sharedPools,
+    ruleItems,
   };
 }

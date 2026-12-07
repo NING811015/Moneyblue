@@ -24,7 +24,71 @@ import {
   createInstallmentPlan,
   shiftTransactionToNextCycle,
 } from "./billing.js";
-import { calculateRuleReward } from "./reward-engine.js";
+import {
+  calculateRuleReward,
+  resolveTransactionRewardSnapshot,
+} from "./reward-engine.js";
+
+function computeSnapshotForCardTx(
+  ctx,
+  {
+    card = null,
+    amount,
+    currency = "TWD",
+    txDate,
+    postedDate = null,
+    billingCycleOverride = null,
+    paymentChannel = "實體卡",
+    channelMode = "physical",
+    isOverseasAcquirer = false,
+    merchant = "",
+    isInstallment = false,
+    installmentPeriods = 1,
+    activeSwitchPlanId = undefined,
+    transactionsOverride = null,
+  }
+) {
+  if (!card) {
+    return {
+      activeSwitchPlanId: null,
+      matchedRuleId: null,
+      recordedRewardTwd: null,
+    };
+  }
+  const snap = resolveTransactionRewardSnapshot({
+    card,
+    bank: ctx.banksById[card.bank_id] || null,
+    rules: ctx.rulesById,
+    switchPlans: ctx.switchPlans,
+    activeSwitchPlans: ctx.appState?.active_switch_plans || {},
+    activeSwitchPlanId,
+    transactions: transactionsOverride || ctx.rawStores?.transactions || [],
+    ruleRegistrations: ctx.rawStores?.rule_registrations || [],
+    monthlyConditions: ctx.monthlyConditions || {},
+    twCalendarOverrides: ctx.twCalendarOverrides,
+    merchantCatalog: ctx.merchantCatalog,
+    merchantDisambiguation: ctx.merchantDisambiguation,
+    paymentChannelBankRestrictions: ctx.paymentChannelBankRestrictions,
+    cardsById: ctx.cardsById,
+    fxRates: ctx.fxRates,
+    amount,
+    currency,
+    txDate,
+    postedDate,
+    billingCycleOverride,
+    paymentChannel,
+    channelMode,
+    isOverseasAcquirer,
+    merchant,
+    isInstallment,
+    installmentPeriods,
+  });
+  return {
+    activeSwitchPlanId: snap.active_switch_plan_id,
+    matchedRuleId: snap.matched_rule_id,
+    recordedRewardTwd: snap.recorded_reward_twd,
+  };
+}
 
 function isValidTxCatMap(raw) {
   return (
@@ -938,6 +1002,13 @@ export function renderGroupedTxListHtml(
   }
   const sortedDays = Array.from(dayMap.keys()).sort((a, b) => b.localeCompare(a));
 
+  const activePlanByTxId = new Map();
+  for (const p of ctx.rawStores?.installment_plans || []) {
+    if (p && p.status !== "cancelled" && p.tx_id) {
+      activePlanByTxId.set(p.tx_id, p);
+    }
+  }
+
   return sortedDays
     .map((dayStr) => {
       const rows = dayMap.get(dayStr);
@@ -985,6 +1056,13 @@ export function renderGroupedTxListHtml(
           }
           if (tx.payment_channel && tx.payment_channel !== "實體卡") {
             pills.push({ label: tx.payment_channel, cls: "" });
+          }
+          const linkedPlan = activePlanByTxId.get(tx.tx_id) || null;
+          if (linkedPlan) {
+            pills.push({
+              label: `分期 ${linkedPlan.periods}期`,
+              cls: "pill-accent",
+            });
           }
           if (tx.card_holder_type === "supplementary") {
             pills.push({ label: "附卡", cls: "pill-accent" });
@@ -1282,6 +1360,35 @@ function handleEditTransaction(ctx, tx) {
             const note =
               document.getElementById("edit-note")?.value?.trim() || null;
 
+            const editCard = tx.card_id ? ctx.cardsById[tx.card_id] || null : null;
+            const txsExcludingTarget = (ctx.rawStores.transactions || []).filter(
+              (row) => row && row.batch_id !== tx.batch_id
+            );
+            const editSnap = editCard
+              ? computeSnapshotForCardTx(ctx, {
+                  card: editCard,
+                  amount,
+                  currency: tx.currency,
+                  txDate,
+                  postedDate,
+                  billingCycleOverride: postedDate
+                    ? null
+                    : tx.billing_cycle_override || null,
+                  paymentChannel: tx.payment_channel || "實體卡",
+                  channelMode: tx.channel_mode || "physical",
+                  isOverseasAcquirer: Boolean(tx.is_overseas_acquirer),
+                  merchant: merchant || "",
+                  isInstallment: Boolean(relatedPlan),
+                  installmentPeriods: relatedPlan ? Number(relatedPlan.periods) || 1 : 1,
+                  activeSwitchPlanId:
+                    tx.active_switch_plan_id !== undefined &&
+                    tx.active_switch_plan_id !== null
+                      ? tx.active_switch_plan_id
+                      : undefined,
+                  transactionsOverride: txsExcludingTarget,
+                })
+              : { activeSwitchPlanId: null, matchedRuleId: null, recordedRewardTwd: null };
+
             const replacementBatch =
               tx.transaction_kind === "purchase"
                 ? buildPurchaseBatch({
@@ -1290,6 +1397,9 @@ function handleEditTransaction(ctx, tx) {
                     cardId: tx.card_id,
                     cardVariantCurrency: tx.card_variant_currency || null,
                     cardHolderType: tx.card_holder_type || "primary",
+                    activeSwitchPlanId: editSnap.activeSwitchPlanId,
+                    matchedRuleId: editSnap.matchedRuleId,
+                    recordedRewardTwd: editSnap.recordedRewardTwd,
                     paymentChannel: tx.payment_channel || "實體卡",
                     channelMode: tx.channel_mode || "physical",
                     isOverseasAcquirer: Boolean(tx.is_overseas_acquirer),
@@ -1316,6 +1426,9 @@ function handleEditTransaction(ctx, tx) {
                     cardId: tx.card_id,
                     cardVariantCurrency: tx.card_variant_currency || null,
                     cardHolderType: tx.card_holder_type || "primary",
+                    activeSwitchPlanId: editSnap.activeSwitchPlanId,
+                    matchedRuleId: editSnap.matchedRuleId,
+                    recordedRewardTwd: editSnap.recordedRewardTwd,
                     paymentChannel: tx.payment_channel || "實體卡",
                     channelMode: tx.channel_mode || "physical",
                     isOverseasAcquirer: Boolean(tx.is_overseas_acquirer),
@@ -1480,6 +1593,18 @@ async function submitEntry(ctx) {
         entryState.passthroughMode === "settlement"
           ? ctx.cardsById[entryState.passthroughCardId]
           : null;
+      const ptSnap = payCard
+        ? computeSnapshotForCardTx(ctx, {
+            card: payCard,
+            amount,
+            currency: entryState.currency,
+            txDate,
+            paymentChannel: entryState.passthroughChannel,
+            channelMode: entryState.channelMode,
+            isOverseasAcquirer: entryState.isOverseasAcquirer,
+            merchant: merchant || "",
+          })
+        : { activeSwitchPlanId: null, matchedRuleId: null, recordedRewardTwd: null };
       const batch = buildPassThroughBillBatch({
         mode: entryState.passthroughMode,
         accountId: entryState.passthroughAccountId,
@@ -1489,6 +1614,9 @@ async function submitEntry(ctx) {
         cardHolderType: payCard?.has_supplementary
           ? entryState.passthroughHolderType
           : "primary",
+        activeSwitchPlanId: ptSnap.activeSwitchPlanId,
+        matchedRuleId: ptSnap.matchedRuleId,
+        recordedRewardTwd: ptSnap.recordedRewardTwd,
         paymentChannel: entryState.passthroughChannel,
         channelMode: entryState.channelMode,
         isOverseasAcquirer: entryState.isOverseasAcquirer,
@@ -1524,6 +1652,27 @@ async function submitEntry(ctx) {
     const resolvedChannel = card
       ? entryState.selectedMobileChannel || "實體卡"
       : "實體卡";
+    const resolvedChannelMode = card ? entryState.channelMode : "physical";
+    const resolvedOverseasAcq = card ? entryState.isOverseasAcquirer : false;
+    const isInst = Boolean(
+      card && entryState.isInstallment && entryState.currency === "TWD"
+    );
+    const instPeriods = isInst ? Number(entryState.installmentPeriods) || 3 : 1;
+
+    const purchaseSnap = card
+      ? computeSnapshotForCardTx(ctx, {
+          card,
+          amount,
+          currency: entryState.currency,
+          txDate,
+          paymentChannel: resolvedChannel,
+          channelMode: resolvedChannelMode,
+          isOverseasAcquirer: resolvedOverseasAcq,
+          merchant: merchant || "",
+          isInstallment: isInst,
+          installmentPeriods: instPeriods,
+        })
+      : { activeSwitchPlanId: null, matchedRuleId: null, recordedRewardTwd: null };
 
     const batch = buildPurchaseBatch({
       amount,
@@ -1533,9 +1682,12 @@ async function submitEntry(ctx) {
       cardHolderType: card?.has_supplementary
         ? entryState.cardHolderType
         : "primary",
+      activeSwitchPlanId: purchaseSnap.activeSwitchPlanId,
+      matchedRuleId: purchaseSnap.matchedRuleId,
+      recordedRewardTwd: purchaseSnap.recordedRewardTwd,
       paymentChannel: resolvedChannel,
-      channelMode: card ? entryState.channelMode : "physical",
-      isOverseasAcquirer: card ? entryState.isOverseasAcquirer : false,
+      channelMode: resolvedChannelMode,
+      isOverseasAcquirer: resolvedOverseasAcq,
       paymentInstrumentType: instrumentType,
       paymentInstrumentId: card?.card_id || null,
       expenseCategory: entryState.expenseCategory,
@@ -1547,7 +1699,7 @@ async function submitEntry(ctx) {
 
     let installmentPlan = null;
     let installmentEvents = [];
-    if (card && entryState.isInstallment && entryState.currency === "TWD") {
+    if (isInst) {
       const bank = ctx.banksById[card.bank_id] || null;
       const created = createInstallmentPlan({
         txId: batch.transactions[0].tx_id,
@@ -1557,7 +1709,7 @@ async function submitEntry(ctx) {
           ? entryState.cardHolderType
           : "primary",
         totalAmount: amount,
-        periods: Number(entryState.installmentPeriods) || 3,
+        periods: instPeriods,
         startDate: txDate,
         statementDay: card.statement_day ?? bank?.default_statement_day ?? 15,
         dueDay: card.due_day ?? bank?.default_due_day ?? null,
@@ -1794,10 +1946,19 @@ export function renderEntryTab(container, ctx) {
       ${
         entryState.mode === "purchase"
           ? `
+        <!-- ④ 支付工具 -->
+        <div class="entry-row">
+          <span class="field-label">支付工具</span>
+          <button type="button" class="tool-btn" id="btn-pick-instrument">
+            <span class="inst-btn-name">${ctx.escapeHtml(currentInstrumentLabel)}</span>
+            <span class="inst-btn-caret muted">切換 ▾</span>
+          </button>
+        </div>
+
         ${
           !isCashSelected && selectedCard
             ? `
-          <!-- ④ 左 消費通路｜右 分期 -->
+          <!-- ⑤ 左 消費通路｜右 分期 -->
           <div class="entry-row">
             <div class="entry-row-ch-inst">
               <div style="min-width:0;display:flex;flex-direction:column;gap:2px;">
@@ -1840,15 +2001,6 @@ export function renderEntryTab(container, ctx) {
           </div>`
             : ""
         }
-
-        <!-- ⑤ 支付工具 -->
-        <div class="entry-row">
-          <span class="field-label">支付工具</span>
-          <button type="button" class="tool-btn" id="btn-pick-instrument">
-            <span class="inst-btn-name">${ctx.escapeHtml(currentInstrumentLabel)}</span>
-            <span class="inst-btn-caret muted">切換 ▾</span>
-          </button>
-        </div>
 
         ${
           !isCashSelected && selectedCard

@@ -77,6 +77,9 @@ export const TRANSACTION_LEDGER_FIELDS = Object.freeze([
   "card_id",
   "card_holder_type",
   "card_variant_currency",
+  "active_switch_plan_id",
+  "matched_rule_id",
+  "recorded_reward_twd",
   "account_id",
   "expense_category",
   "is_special_ticket_category",
@@ -739,6 +742,13 @@ export function migrateLegacyBackupPayload(payload) {
       channel_mode: tx.channel_mode || "physical",
       is_overseas_acquirer: Boolean(tx.is_overseas_acquirer),
       card_variant_currency: tx.card_variant_currency ?? null,
+      active_switch_plan_id: tx.active_switch_plan_id ?? null,
+      matched_rule_id: tx.matched_rule_id ?? null,
+      recorded_reward_twd:
+        typeof tx.recorded_reward_twd === "number" &&
+        Number.isFinite(tx.recorded_reward_twd)
+          ? tx.recorded_reward_twd
+          : null,
       refunds_tx_id: tx.refunds_tx_id ?? null,
     }));
   }
