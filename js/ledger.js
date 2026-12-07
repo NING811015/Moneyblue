@@ -48,6 +48,8 @@ function buildRecordBase({
   reversesTxId = null,
   reversesBatchId = null,
   refundsTxId = null,
+  recurringRuleId = null,
+  recurringOccurrenceDate = null,
   createdAt = new Date().toISOString(),
 }) {
   if (!sourceOpId) throw new Error("sourceOpId is required");
@@ -89,6 +91,8 @@ function buildRecordBase({
     reverses_tx_id: reversesTxId ?? null,
     reverses_batch_id: reversesBatchId ?? null,
     refunds_tx_id: refundsTxId ?? null,
+    recurring_rule_id: recurringRuleId ?? null,
+    recurring_occurrence_date: recurringOccurrenceDate ?? null,
     created_at: createdAt,
   };
 }
@@ -266,6 +270,8 @@ export function buildPurchaseBatch({
   projectId = null,
   merchant = null,
   note = null,
+  recurringRuleId = null,
+  recurringOccurrenceDate = null,
   sourceOpId = generateId("op"),
   batchId = generateId("batch"),
   createdAt = new Date().toISOString(),
@@ -297,6 +303,8 @@ export function buildPurchaseBatch({
     projectId,
     merchant,
     note,
+    recurringRuleId,
+    recurringOccurrenceDate,
     createdAt,
   });
   return {
@@ -325,6 +333,8 @@ export function buildTicketSpendBatch({
   projectId = null,
   merchant = null,
   note = null,
+  recurringRuleId = null,
+  recurringOccurrenceDate = null,
   sourceOpId = generateId("op"),
   batchId = generateId("batch"),
   createdAt = new Date().toISOString(),
@@ -565,6 +575,8 @@ export function buildPassThroughBillBatch({
   expenseCategory = "電信帳單",
   merchant = null,
   note = null,
+  recurringRuleId = null,
+  recurringOccurrenceDate = null,
   sourceOpId = generateId("op"),
   batchId = generateId("batch"),
   createdAt = new Date().toISOString(),
@@ -920,4 +932,174 @@ export function commitLedgerBatch(
     tx.onerror = () => reject(tx.error || new Error("寫入帳務批次失敗"));
     tx.onabort = () => reject(tx.error || new Error("寫入帳務批次中止"));
   });
+}
+
+// ============================================================================
+// Recurring Expense Scheduling & Auto-Post Helpers (Phase 2B-3.17, D-40)
+// ============================================================================
+
+function parseIsoParts(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || "").trim());
+  if (!m) return null;
+  return { y: Number(m[1]), m: Number(m[2]), d: Number(m[3]) };
+}
+
+function formatUtcIso(dateObj) {
+  const y = dateObj.getUTCFullYear();
+  const m = String(dateObj.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(dateObj.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function daysInUtcMonth(year, month1Based) {
+  return new Date(Date.UTC(year, month1Based, 0)).getUTCDate();
+}
+
+/**
+ * Computes the date for `stepIndex` occurrences after `anchorDateIso` without month-end drift.
+ * Example: anchor 2026-01-31, unit "month", interval 1 -> step 1: 2026-02-28, step 2: 2026-03-31.
+ */
+export function advanceRecurringDate(
+  anchorDateIso,
+  freqUnit = "month",
+  freqInterval = 1,
+  stepIndex = 1
+) {
+  const parts = parseIsoParts(anchorDateIso);
+  if (!parts) return anchorDateIso;
+  const interval = Math.max(1, Math.floor(Number(freqInterval) || 1));
+  const steps = Math.max(0, Math.floor(Number(stepIndex) || 0));
+  if (steps === 0) return anchorDateIso;
+
+  if (freqUnit === "day") {
+    const dt = new Date(Date.UTC(parts.y, parts.m - 1, parts.d + interval * steps));
+    return formatUtcIso(dt);
+  }
+  if (freqUnit === "week") {
+    const dt = new Date(Date.UTC(parts.y, parts.m - 1, parts.d + 7 * interval * steps));
+    return formatUtcIso(dt);
+  }
+  if (freqUnit === "year") {
+    const targetY = parts.y + interval * steps;
+    const clampedD = Math.min(parts.d, daysInUtcMonth(targetY, parts.m));
+    return formatUtcIso(new Date(Date.UTC(targetY, parts.m - 1, clampedD)));
+  }
+  // Default: "month"
+  const totalMonths = parts.y * 12 + (parts.m - 1) + interval * steps;
+  const targetY = Math.floor(totalMonths / 12);
+  const targetM = (totalMonths % 12) + 1;
+  const clampedD = Math.min(parts.d, daysInUtcMonth(targetY, targetM));
+  return formatUtcIso(new Date(Date.UTC(targetY, targetM - 1, clampedD)));
+}
+
+/**
+ * Formats a concise Traditional Chinese frequency label (e.g. "每月", "每2週", "每3月").
+ */
+export function formatRecurringFrequencyLabel(freqUnit, freqInterval = 1) {
+  const n = Math.max(1, Math.floor(Number(freqInterval) || 1));
+  const unitMap = { day: "天", week: "週", month: "月", year: "年" };
+  const u = unitMap[freqUnit] || "月";
+  return n === 1 ? `每${u}` : `每${n}${u}`;
+}
+
+/**
+ * Collects all due recurring occurrences up to `todayIso` in chronological order.
+ * Pure & idempotent: checks ALL existing transactions (including voided ones) so
+ * voided occurrences never resurrect and reopening the app never double-posts.
+ */
+export function collectDueRecurringOccurrences({
+  rules = [],
+  existingTransactions = [],
+  todayIso,
+  maxPerRun = 60,
+}) {
+  const seenKeys = new Set();
+  for (const tx of existingTransactions || []) {
+    if (tx && tx.recurring_rule_id && tx.recurring_occurrence_date) {
+      seenKeys.add(`${tx.recurring_rule_id}::${tx.recurring_occurrence_date}`);
+    }
+  }
+
+  const dueItems = [];
+  let rulesChanged = false;
+  const updatedRules = [];
+
+  for (const rawRule of rules || []) {
+    if (!rawRule || !rawRule.rule_id) continue;
+    const rule = { ...rawRule };
+
+    if (rule.status !== "active" || !rule.next_run_date) {
+      updatedRules.push(rule);
+      continue;
+    }
+
+    const totalOcc =
+      rule.total_occurrences !== null &&
+      rule.total_occurrences !== undefined &&
+      Number(rule.total_occurrences) > 0
+        ? Math.floor(Number(rule.total_occurrences))
+        : null;
+    let executed = Math.max(0, Math.floor(Number(rule.executed_count) || 0));
+    let anchorStep = Math.max(
+      0,
+      Math.floor(
+        rule.anchor_step !== undefined && rule.anchor_step !== null
+          ? Number(rule.anchor_step)
+          : executed
+      )
+    );
+    const anchorDate = rule.anchor_date || rule.next_run_date;
+    let nextDate = rule.next_run_date;
+    let thisRuleChanged = false;
+
+    while (
+      nextDate &&
+      nextDate <= todayIso &&
+      (totalOcc === null || executed < totalOcc) &&
+      dueItems.length < maxPerRun
+    ) {
+      const occKey = `${rule.rule_id}::${nextDate}`;
+      if (!seenKeys.has(occKey)) {
+        dueItems.push({ rule: { ...rule }, occurrenceDate: nextDate });
+        seenKeys.add(occKey);
+      }
+      executed += 1;
+      anchorStep += 1;
+      thisRuleChanged = true;
+
+      const candidateNext = advanceRecurringDate(
+        anchorDate,
+        rule.freq_unit || "month",
+        rule.freq_interval || 1,
+        anchorStep
+      );
+      if (candidateNext <= nextDate) {
+        // Safety guard against malformed anchor/interval causing infinite loop
+        nextDate = advanceRecurringDate(nextDate, rule.freq_unit || "month", rule.freq_interval || 1, 1);
+      } else {
+        nextDate = candidateNext;
+      }
+    }
+
+    if (totalOcc !== null && executed >= totalOcc && rule.status === "active") {
+      rule.status = "completed";
+      thisRuleChanged = true;
+    }
+
+    if (thisRuleChanged) {
+      rule.executed_count = executed;
+      rule.anchor_step = anchorStep;
+      rule.next_run_date = rule.status === "completed" ? null : nextDate;
+      rule.updated_at = new Date().toISOString();
+      rulesChanged = true;
+    }
+
+    updatedRules.push(rule);
+  }
+
+  dueItems.sort((a, b) =>
+    String(a.occurrenceDate).localeCompare(String(b.occurrenceDate))
+  );
+
+  return { dueItems, updatedRules, rulesChanged };
 }

@@ -4,10 +4,13 @@ import {
   CURRENCIES,
   DEFAULT_FX_RATES,
   DEFAULT_TW_CALENDAR_OVERRIDES,
+  DEFAULT_TX_CATEGORIES,
   TICKET_BRANDS,
+  formatCurrencyAmount,
   getCurrencyLabel,
   getRegistrationCycleLabel,
   sortTicketsByBrandAndName,
+  sortTxCategoriesMap,
 } from "./constants.js";
 import {
   applyValidatedPatch,
@@ -24,6 +27,7 @@ import { isFirebaseConfigured } from "./firebase-config.js";
 import {
   buildBalanceAdjustmentBatch,
   commitLedgerBatch,
+  formatRecurringFrequencyLabel,
   generateId,
   initializeTicketTracking,
 } from "./ledger.js";
@@ -1733,7 +1737,7 @@ function openAddCardModal(ctx) {
     String(a.bank_code || "").localeCompare(String(b.bank_code || ""))
   );
   if (banksList.length === 0) {
-    ctx.showToast("請先至「⑦ 銀行管理」新增銀行");
+    ctx.showToast("請先至「⑥ 銀行管理」新增銀行");
     return;
   }
   let selBankId = banksList[0]?.bank_id || "";
@@ -1756,7 +1760,7 @@ function openAddCardModal(ctx) {
   const renderBankInheritHtml = (bankId, cardType) => {
     const bank = ctx.banksById[bankId] || null;
     if (!bank) {
-      return `<div class="muted">請先選擇所屬銀行（若無該銀行請先至「⑦ 銀行管理」新增）。</div>`;
+      return `<div class="muted">請先選擇所屬銀行（若無該銀行請先至「⑥ 銀行管理」新增）。</div>`;
     }
     if (cardType === "debit") {
       return `
@@ -1782,7 +1786,7 @@ function openAddCardModal(ctx) {
       }</strong></div>
       ${
         missingDates
-          ? `<div style="color:var(--danger);font-size:11px;margin-top:2px;">此銀行尚未設定結帳日或繳款日，請先至「⑦ 銀行管理」補齊後再新增信用卡。</div>`
+          ? `<div style="color:var(--danger);font-size:11px;margin-top:2px;">此銀行尚未設定結帳日或繳款日，請先至「⑥ 銀行管理」補齊後再新增信用卡。</div>`
           : ""
       }
     `;
@@ -1846,7 +1850,7 @@ function openAddCardModal(ctx) {
           }
           const bank = ctx.banksById[bankId] || null;
           if (!bank) {
-            ctx.showToast("找不到所屬銀行，請先至「⑦ 銀行管理」新增");
+            ctx.showToast("找不到所屬銀行，請先至「⑥ 銀行管理」新增");
             return;
           }
           const cardType = selType || "credit";
@@ -1854,7 +1858,7 @@ function openAddCardModal(ctx) {
             cardType === "credit" &&
             (!bank.default_statement_day || !bank.default_due_day)
           ) {
-            ctx.showToast("此銀行尚未設定結帳日或繳款日，請先至「⑦ 銀行管理」補齊");
+            ctx.showToast("此銀行尚未設定結帳日或繳款日，請先至「⑥ 銀行管理」補齊");
             return;
           }
           const expRaw = document.getElementById("ac-exp")?.value?.trim() || null;
@@ -2813,6 +2817,408 @@ function collectVipOptionsByBank(ctx) {
   return map;
 }
 
+function getRecurringRulesList(ctx) {
+  const raw = Array.isArray(ctx.recurringRules)
+    ? ctx.recurringRules
+    : Array.isArray(ctx.appState?.recurring_rules)
+    ? ctx.appState.recurring_rules
+    : [];
+  const statusRank = { active: 0, paused: 1, completed: 2 };
+  return [...raw]
+    .filter((r) => r && r.rule_id)
+    .sort((a, b) => {
+      const ra = statusRank[a.status] ?? 9;
+      const rb = statusRank[b.status] ?? 9;
+      if (ra !== rb) return ra - rb;
+      return String(a.next_run_date || "9999-99-99").localeCompare(
+        String(b.next_run_date || "9999-99-99")
+      );
+    });
+}
+
+function getSettingsCategoryPickerOptions(ctx) {
+  const rawMap =
+    ctx.txCategories && typeof ctx.txCategories === "object" && !Array.isArray(ctx.txCategories)
+      ? ctx.txCategories
+      : DEFAULT_TX_CATEGORIES;
+  const sorted = sortTxCategoriesMap(rawMap);
+  const opts = [];
+  for (const [major, subs] of Object.entries(sorted)) {
+    for (const sub of subs || []) {
+      const val = `${major} / ${sub}`;
+      opts.push({ value: val, label: sub, group: major });
+    }
+  }
+  return opts;
+}
+
+function renderRecurringManagement(ctx) {
+  const rules = getRecurringRulesList(ctx);
+  if (rules.length === 0) {
+    return `<div class="muted">尚無定期消費排程。可於「記帳」頁的「分期/重複」建立。</div>`;
+  }
+  return rules
+    .map((r) => {
+      const freqLabel = formatRecurringFrequencyLabel(r.freq_unit, r.freq_interval);
+      const card = r.card_id ? ctx.cardsById[r.card_id] || null : null;
+      const isCardClosed = Boolean(card && card.status !== "active");
+      const instText = card ? ctx.formatCardWithBank(card.card_id) : "現金";
+      const amtText = formatCurrencyAmount(r.amount, r.currency || "TWD");
+      const nextText =
+        r.status === "completed"
+          ? "已完成"
+          : r.next_run_date
+          ? `下次 ${r.next_run_date}`
+          : "未排程";
+      const occText =
+        r.total_occurrences !== null &&
+        r.total_occurrences !== undefined &&
+        Number(r.total_occurrences) > 0
+          ? ` · ${r.executed_count || 0}/${r.total_occurrences} 次`
+          : "";
+      return `
+        <div class="list-row">
+          <div style="min-width:0;flex:1;">
+            <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+              <strong>${ctx.escapeHtml(r.merchant || r.expense_category || "定期消費")}</strong>
+              <span class="pill pill-accent">${ctx.escapeHtml(freqLabel)}</span>
+              ${
+                r.status === "paused"
+                  ? `<span class="pill">已暫停</span>`
+                  : r.status === "completed"
+                  ? `<span class="pill pill-ok">已完成</span>`
+                  : ""
+              }
+              ${
+                isCardClosed
+                  ? `<span class="pill pill-warn">卡片已停卡</span>`
+                  : ""
+              }
+            </div>
+            <div class="muted" style="font-size:11px;margin-top:2px;">
+              ${ctx.escapeHtml(instText)} · ${ctx.escapeHtml(amtText)} · ${ctx.escapeHtml(
+        nextText
+      )}${ctx.escapeHtml(occText)}
+            </div>
+          </div>
+          <button type="button" class="btn btn-xs" data-edit-recurring="${ctx.escapeHtml(
+            r.rule_id
+          )}" aria-label="編輯定期消費 ${ctx.escapeHtml(r.merchant || "")}">✏️</button>
+        </div>`;
+    })
+    .join("");
+}
+
+function openRecurringEditModal(ctx, ruleId) {
+  const allRules = getRecurringRulesList(ctx);
+  const rule = allRules.find((r) => r.rule_id === ruleId);
+  if (!rule) return;
+
+  let selCategory = rule.expense_category || "日常 / 食物";
+  let selCurrency = rule.currency || "TWD";
+  let selCardId = rule.card_id || "__CASH__";
+  let selUnit = rule.freq_unit || "month";
+  const isPaused = rule.status === "paused";
+
+  const unitLabelMap = { day: "每天", week: "每週", month: "每月", year: "每年" };
+  const intervalLabelMap = {
+    day: "每幾天",
+    week: "每幾週",
+    month: "每幾月",
+    year: "每幾年",
+  };
+
+  const activeCards = Object.values(ctx.cardsById)
+    .filter((c) => c && c.status === "active")
+    .sort((a, b) =>
+      ctx
+        .formatCardWithBank(a.card_id)
+        .localeCompare(ctx.formatCardWithBank(b.card_id), "zh-Hant")
+    );
+  const instPickerOpts = [
+    { value: "__CASH__", label: "現金" },
+    ...activeCards.map((c) => ({
+      value: c.card_id,
+      label: ctx.formatCardWithBank(c.card_id),
+    })),
+  ];
+  if (
+    selCardId !== "__CASH__" &&
+    !instPickerOpts.some((o) => o.value === selCardId)
+  ) {
+    instPickerOpts.push({
+      value: selCardId,
+      label: `${ctx.formatCardWithBank(selCardId)}（已停卡）`,
+    });
+  }
+  const getInstDisplay = (cid) =>
+    cid === "__CASH__" ? "現金" : ctx.formatCardWithBank(cid);
+
+  ctx.openModal({
+    title: "編輯定期消費",
+    bodyHtml: `
+      <div class="form-row-2">
+        <div class="field">
+          <label for="rec-merchant">商家名稱</label>
+          <input id="rec-merchant" name="rec_merchant" type="text" class="input input-sm" value="${ctx.escapeHtml(
+            rule.merchant || ""
+          )}" />
+        </div>
+        <div class="field">
+          <span class="field-label">消費分類</span>
+          <button type="button" id="btn-rec-category" class="picker-trigger picker-trigger-sm">
+            <span id="rec-category-label">${ctx.escapeHtml(selCategory)}</span>
+            <span class="muted">▾</span>
+          </button>
+        </div>
+      </div>
+      <div class="form-row-2" style="margin-top:8px;">
+        <div class="field">
+          <label for="rec-amount">金額</label>
+          <input id="rec-amount" name="rec_amount" type="number" inputmode="decimal" min="0" step="any" class="input input-sm" value="${ctx.escapeHtml(
+            rule.amount ?? ""
+          )}" />
+        </div>
+        <div class="field">
+          <span class="field-label">幣別</span>
+          <button type="button" id="btn-rec-currency" class="picker-trigger picker-trigger-sm">
+            <span id="rec-currency-label">${ctx.escapeHtml(
+              getCurrencyLabel(selCurrency)
+            )}</span>
+            <span class="muted">▾</span>
+          </button>
+        </div>
+      </div>
+      <div class="field" style="margin-top:8px;">
+        <span class="field-label">支付工具</span>
+        <button type="button" id="btn-rec-inst" class="picker-trigger picker-trigger-sm">
+          <span id="rec-inst-label">${ctx.escapeHtml(getInstDisplay(selCardId))}</span>
+          <span class="muted">▾</span>
+        </button>
+      </div>
+      <div class="form-row-2" style="margin-top:8px;">
+        <div class="field">
+          <span class="field-label">重複頻率</span>
+          <button type="button" id="btn-rec-unit" class="picker-trigger picker-trigger-sm">
+            <span id="rec-unit-label">${ctx.escapeHtml(
+              unitLabelMap[selUnit] || "每月"
+            )}</span>
+            <span class="muted">▾</span>
+          </button>
+        </div>
+        <div class="field">
+          <label for="rec-interval" id="rec-interval-label">${ctx.escapeHtml(
+            intervalLabelMap[selUnit] || "每幾月"
+          )}</label>
+          <input id="rec-interval" name="rec_interval" type="number" inputmode="numeric" min="1" step="1" class="input input-sm" value="${ctx.escapeHtml(
+            rule.freq_interval ?? 1
+          )}" />
+        </div>
+      </div>
+      <div class="form-row-2" style="margin-top:8px;">
+        <div class="field">
+          <label for="rec-next-date">下次執行日</label>
+          <input id="rec-next-date" name="rec_next_date" type="date" class="input input-sm" value="${ctx.escapeHtml(
+            rule.next_run_date || ctx.todayIso()
+          )}" />
+        </div>
+        <div class="field">
+          <label for="rec-total-count">重複次數</label>
+          <input id="rec-total-count" name="rec_total_count" type="number" inputmode="numeric" min="1" step="1" class="input input-sm" placeholder="持續" value="${ctx.escapeHtml(
+            rule.total_occurrences ?? ""
+          )}" />
+        </div>
+      </div>
+      <div class="field" style="margin-top:8px;">
+        <label for="rec-note">備註</label>
+        <input id="rec-note" name="rec_note" type="text" class="input input-sm" value="${ctx.escapeHtml(
+          rule.note || ""
+        )}" />
+      </div>
+      <div class="edit-tx-secondary-bar">
+        <button type="button" id="btn-rec-delete" class="btn btn-xs btn-danger">刪除排程</button>
+        <button type="button" id="btn-rec-toggle-status" class="btn btn-xs">${
+          isPaused ? "恢復" : "暫停"
+        }</button>
+      </div>
+    `,
+    onMount: (bodyEl) => {
+      bodyEl
+        .querySelector("#btn-rec-category")
+        ?.addEventListener("click", () => {
+          ctx.openPickerModal({
+            title: "選擇消費分類",
+            options: getSettingsCategoryPickerOptions(ctx),
+            selectedValue: selCategory,
+            layout: "grid4",
+            onSelect: (val) => {
+              selCategory = val;
+              const el = bodyEl.querySelector("#rec-category-label");
+              if (el) el.textContent = val;
+            },
+          });
+        });
+
+      bodyEl
+        .querySelector("#btn-rec-currency")
+        ?.addEventListener("click", () => {
+          ctx.openPickerModal({
+            title: "選擇幣別",
+            options: CURRENCIES.map((c) => ({
+              value: c,
+              label: getCurrencyLabel(c),
+            })),
+            selectedValue: selCurrency,
+            onSelect: (val) => {
+              selCurrency = val;
+              const el = bodyEl.querySelector("#rec-currency-label");
+              if (el) el.textContent = getCurrencyLabel(val);
+            },
+          });
+        });
+
+      bodyEl.querySelector("#btn-rec-inst")?.addEventListener("click", () => {
+        ctx.openPickerModal({
+          title: "選擇支付工具",
+          options: instPickerOpts,
+          selectedValue: selCardId,
+          onSelect: (val) => {
+            selCardId = val;
+            const el = bodyEl.querySelector("#rec-inst-label");
+            if (el) el.textContent = getInstDisplay(val);
+          },
+        });
+      });
+
+      bodyEl.querySelector("#btn-rec-unit")?.addEventListener("click", () => {
+        ctx.openPickerModal({
+          title: "重複頻率",
+          options: [
+            { value: "day", label: "每天" },
+            { value: "week", label: "每週" },
+            { value: "month", label: "每月" },
+            { value: "year", label: "每年" },
+          ],
+          selectedValue: selUnit,
+          onSelect: (val) => {
+            selUnit = val;
+            const uEl = bodyEl.querySelector("#rec-unit-label");
+            if (uEl) uEl.textContent = unitLabelMap[val] || "每月";
+            const iEl = bodyEl.querySelector("#rec-interval-label");
+            if (iEl) iEl.textContent = intervalLabelMap[val] || "每幾月";
+          },
+        });
+      });
+
+      bodyEl
+        .querySelector("#btn-rec-delete")
+        ?.addEventListener("click", async () => {
+          const nextList = getRecurringRulesList(ctx).filter(
+            (r) => r.rule_id !== rule.rule_id
+          );
+          await setAppState(ctx.db, "recurring_rules", nextList);
+          ctx.closeModal();
+          await ctx.reloadState();
+          ctx.renderActiveTab();
+          ctx.showToast("已刪除定期排程（保留已記歷史交易）");
+        });
+
+      bodyEl
+        .querySelector("#btn-rec-toggle-status")
+        ?.addEventListener("click", async () => {
+          const nextStatus = rule.status === "paused" ? "active" : "paused";
+          const nextList = getRecurringRulesList(ctx).map((r) =>
+            r.rule_id === rule.rule_id
+              ? { ...r, status: nextStatus, updated_at: new Date().toISOString() }
+              : r
+          );
+          await setAppState(ctx.db, "recurring_rules", nextList);
+          ctx.closeModal();
+          await ctx.reloadState();
+          ctx.renderActiveTab();
+          ctx.showToast(
+            nextStatus === "paused" ? "已暫停定期排程" : "已恢復定期排程"
+          );
+        });
+    },
+    actions: [
+      { label: "取消", className: "btn", onClick: () => ctx.closeModal() },
+      {
+        label: "儲存",
+        className: "btn btn-primary",
+        onClick: async () => {
+          const merchant =
+            document.getElementById("rec-merchant")?.value?.trim() || "";
+          const amount = Number(document.getElementById("rec-amount")?.value);
+          if (!(amount > 0)) {
+            ctx.showToast("金額必須大於 0");
+            return;
+          }
+          const interval = Math.max(
+            1,
+            Math.floor(Number(document.getElementById("rec-interval")?.value) || 1)
+          );
+          const nextDate =
+            document.getElementById("rec-next-date")?.value?.trim() ||
+            rule.next_run_date ||
+            ctx.todayIso();
+          const rawTotal =
+            document.getElementById("rec-total-count")?.value?.trim() || "";
+          const totalOcc =
+            rawTotal !== "" ? Math.max(1, Math.floor(Number(rawTotal) || 1)) : null;
+          const note =
+            document.getElementById("rec-note")?.value?.trim() || null;
+
+          const isCash = selCardId === "__CASH__";
+          const nextCard = isCash ? null : ctx.cardsById[selCardId] || null;
+          const scheduleChanged =
+            nextDate !== rule.next_run_date ||
+            selUnit !== rule.freq_unit ||
+            interval !== (rule.freq_interval || 1);
+
+          const nextStatus =
+            rule.status === "completed" &&
+            (totalOcc === null || (rule.executed_count || 0) < totalOcc)
+              ? "active"
+              : rule.status;
+
+          const updatedRule = {
+            ...rule,
+            status: nextStatus,
+            merchant,
+            expense_category: selCategory,
+            amount,
+            currency: selCurrency,
+            payment_instrument_type: isCash
+              ? "cash"
+              : nextCard?.card_type === "debit"
+              ? "debit_card"
+              : "credit_card",
+            card_id: isCash ? null : selCardId,
+            payment_channel: isCash ? "現金" : rule.payment_channel || "實體卡",
+            freq_unit: selUnit,
+            freq_interval: interval,
+            next_run_date: nextDate,
+            anchor_date: scheduleChanged ? nextDate : rule.anchor_date || nextDate,
+            anchor_step: scheduleChanged ? 0 : rule.anchor_step ?? rule.executed_count ?? 0,
+            total_occurrences: totalOcc,
+            note,
+            updated_at: new Date().toISOString(),
+          };
+          const nextList = getRecurringRulesList(ctx).map((r) =>
+            r.rule_id === rule.rule_id ? updatedRule : r
+          );
+          await setAppState(ctx.db, "recurring_rules", nextList);
+          ctx.closeModal();
+          await ctx.reloadState();
+          ctx.renderActiveTab();
+          ctx.showToast("已更新定期消費排程");
+        },
+      },
+    ],
+  });
+}
+
 export function renderSettingsTab(container, ctx) {
   const today = ctx.todayIso();
   const curYear = today.slice(0, 4);
@@ -2915,23 +3321,33 @@ export function renderSettingsTab(container, ctx) {
       </div>
     </details>
 
-    <!-- ③ 卡片管理（預設收合） -->
-    <details class="accordion card" data-acc="cards_rules" ${isAccOpen("cards_rules")}>
+    <!-- ③ 定期消費管理（預設收合） -->
+    <details class="accordion card" data-acc="recurring" ${isAccOpen("recurring")}>
       <summary class="acc-summary">
-        <span>③ 卡片管理（${activeCards.length} 張）</span>
+        <span>③ 定期消費管理（${getRecurringRulesList(ctx).length} 項）</span>
       </summary>
       <div class="acc-body">
-        ${renderSafeSection(ctx, "③ 卡片管理", () => renderCardCentricManagement(ctx))}
+        ${renderSafeSection(ctx, "③ 定期消費管理", () => renderRecurringManagement(ctx))}
       </div>
     </details>
 
-    <!-- ④ 電子票證管理（2 態：uninitialized | tracked，依悠遊卡→iCASH→一卡通排序，預設收合） -->
-    <details class="accordion card" data-acc="tickets" ${isAccOpen("tickets")}>
+    <!-- ④ 卡片管理（預設收合） -->
+    <details class="accordion card" data-acc="cards_rules" ${isAccOpen("cards_rules")}>
       <summary class="acc-summary">
-        <span>④ 電子票證管理（${activeTickets.filter((t) => t.is_enabled).length}/${activeTickets.length} 已啟用）</span>
+        <span>④ 卡片管理（${activeCards.length} 張）</span>
       </summary>
       <div class="acc-body">
-        ${renderSafeSection(ctx, "④ 電子票證管理", () => `
+        ${renderSafeSection(ctx, "④ 卡片管理", () => renderCardCentricManagement(ctx))}
+      </div>
+    </details>
+
+    <!-- ⑤ 電子票證管理（2 態：uninitialized | tracked，依悠遊卡→iCASH→一卡通排序，預設收合） -->
+    <details class="accordion card" data-acc="tickets" ${isAccOpen("tickets")}>
+      <summary class="acc-summary">
+        <span>⑤ 電子票證管理（${activeTickets.filter((t) => t.is_enabled).length}/${activeTickets.length} 已啟用）</span>
+      </summary>
+      <div class="acc-body">
+        ${renderSafeSection(ctx, "⑤ 電子票證管理", () => `
         ${
           activeTickets.length === 0
             ? `<div class="muted">尚無有效電子票證。</div>`
@@ -3052,13 +3468,78 @@ export function renderSettingsTab(container, ctx) {
       </div>
     </details>
 
-    <!-- ⑤ 旅遊專案與外幣匯率（預設收合） -->
-    <details class="accordion card" data-acc="fx_proj" ${isAccOpen("fx_proj")}>
+    <!-- ⑥ 銀行管理（移至電子票證管理下方，預設收合） -->
+    <details class="accordion card" data-acc="banks" ${isAccOpen("banks")}>
       <summary class="acc-summary">
-        <span>⑤ 旅遊專案與外幣匯率</span>
+        <span>⑥ 銀行管理（${creditBanks.length}家，額度共${ctx.fmtNum(
+    totalWan
+  )}萬）</span>
       </summary>
       <div class="acc-body">
-        ${renderSafeSection(ctx, "⑤ 旅遊專案與外幣匯率", () => `
+        ${renderSafeSection(ctx, "⑥ 銀行管理", () => `
+        <div class="btn-row-right" style="margin-bottom:6px;">
+          <button type="button" class="btn btn-xs btn-soft" id="btn-add-bank-modal">+ 新增銀行</button>
+        </div>
+        ${
+          creditBanks.length === 0
+            ? `<div class="muted">尚無已設信用卡額度之銀行。</div>`
+            : creditBanks
+                .map(
+                  (b) => `
+                <div class="list-row">
+                  <div style="min-width:0;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <strong>${ctx.escapeHtml(b.name)}</strong>
+                    ${
+                      b.vip_tier
+                        ? `<span class="pill pill-accent">${ctx.escapeHtml(
+                            b.vip_tier
+                          )}</span>`
+                        : ""
+                    }
+                  </div>
+                  <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                    <span>NT$ ${ctx.fmtNum(b.credit_limit)}</span>
+                    <button type="button" class="btn btn-xs" data-edit-bank="${ctx.escapeHtml(
+                      b.bank_id
+                    )}" aria-label="編輯 ${ctx.escapeHtml(b.name)}">✏️</button>
+                  </div>
+                </div>`
+                )
+                .join("")
+        }
+        ${
+          noCardBanks.length > 0
+            ? `<details class="reg-group" style="margin-top:10px;">
+                <summary style="cursor:pointer;font-size:12px;font-weight:700;color:var(--muted);">
+                  無卡帳戶（${noCardBanks.length}家）
+                </summary>
+                <div style="margin-top:6px;">
+                  ${noCardBanks
+                    .map(
+                      (b) => `
+                    <div class="list-row" style="padding:4px 0;">
+                      <span class="muted">${ctx.escapeHtml(b.name)}</span>
+                      <button type="button" class="btn btn-xs" data-edit-bank="${ctx.escapeHtml(
+                        b.bank_id
+                      )}" aria-label="編輯 ${ctx.escapeHtml(b.name)}">✏️</button>
+                    </div>`
+                    )
+                    .join("")}
+                </div>
+              </details>`
+            : ""
+        }
+        `)}
+      </div>
+    </details>
+
+    <!-- ⑦ 旅遊專案與外幣匯率（預設收合） -->
+    <details class="accordion card" data-acc="fx_proj" ${isAccOpen("fx_proj")}>
+      <summary class="acc-summary">
+        <span>⑦ 旅遊專案與外幣匯率</span>
+      </summary>
+      <div class="acc-body">
+        ${renderSafeSection(ctx, "⑦ 旅遊專案與外幣匯率", () => `
         <div class="section-title" style="margin-top:0;">
           <span>✈️ 旅遊專案鎖定</span>
         </div>
@@ -3129,13 +3610,13 @@ export function renderSettingsTab(container, ctx) {
       </div>
     </details>
 
-    <!-- ⑥ 過渡用帳戶（預設收合） -->
+    <!-- ⑧ 過渡用帳戶（預設收合） -->
     <details class="accordion card" data-acc="passthrough" ${isAccOpen("passthrough")}>
       <summary class="acc-summary">
-        <span>⑥ 過渡用帳戶（${passthroughs.length} 個）</span>
+        <span>⑧ 過渡用帳戶（${passthroughs.length} 個）</span>
       </summary>
       <div class="acc-body">
-        ${renderSafeSection(ctx, "⑥ 過渡用帳戶", () => `
+        ${renderSafeSection(ctx, "⑧ 過渡用帳戶", () => `
         <div style="display:flex;gap:6px;align-items:end;">
           <div class="field" style="flex:1;">
             <label for="new-pt-name">新增過渡帳戶名稱</label>
@@ -3162,78 +3643,13 @@ export function renderSettingsTab(container, ctx) {
       </div>
     </details>
 
-    <!-- ⑦ 銀行管理（預設收合） -->
-    <details class="accordion card" data-acc="banks" ${isAccOpen("banks")}>
-      <summary class="acc-summary">
-        <span>⑦ 銀行管理（${creditBanks.length}家，額度共${ctx.fmtNum(
-    totalWan
-  )}萬）</span>
-      </summary>
-      <div class="acc-body">
-        ${renderSafeSection(ctx, "⑦ 銀行管理", () => `
-        <div class="btn-row-right" style="margin-bottom:6px;">
-          <button type="button" class="btn btn-xs btn-soft" id="btn-add-bank-modal">+ 新增銀行</button>
-        </div>
-        ${
-          creditBanks.length === 0
-            ? `<div class="muted">尚無已設信用卡額度之銀行。</div>`
-            : creditBanks
-                .map(
-                  (b) => `
-                <div class="list-row">
-                  <div style="min-width:0;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                    <strong>${ctx.escapeHtml(b.name)}</strong>
-                    ${
-                      b.vip_tier
-                        ? `<span class="pill pill-accent">${ctx.escapeHtml(
-                            b.vip_tier
-                          )}</span>`
-                        : ""
-                    }
-                  </div>
-                  <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
-                    <span>NT$ ${ctx.fmtNum(b.credit_limit)}</span>
-                    <button type="button" class="btn btn-xs" data-edit-bank="${ctx.escapeHtml(
-                      b.bank_id
-                    )}" aria-label="編輯 ${ctx.escapeHtml(b.name)}">✏️</button>
-                  </div>
-                </div>`
-                )
-                .join("")
-        }
-        ${
-          noCardBanks.length > 0
-            ? `<details class="reg-group" style="margin-top:10px;">
-                <summary style="cursor:pointer;font-size:12px;font-weight:700;color:var(--muted);">
-                  無卡帳戶（${noCardBanks.length}家）
-                </summary>
-                <div style="margin-top:6px;">
-                  ${noCardBanks
-                    .map(
-                      (b) => `
-                    <div class="list-row" style="padding:4px 0;">
-                      <span class="muted">${ctx.escapeHtml(b.name)}</span>
-                      <button type="button" class="btn btn-xs" data-edit-bank="${ctx.escapeHtml(
-                        b.bank_id
-                      )}" aria-label="編輯 ${ctx.escapeHtml(b.name)}">✏️</button>
-                    </div>`
-                    )
-                    .join("")}
-                </div>
-              </details>`
-            : ""
-        }
-        `)}
-      </div>
-    </details>
-
-    <!-- ⑧ 台灣國定假日與補班日（預設收合） -->
+    <!-- ⑨ 台灣國定假日與補班日（預設收合） -->
     <details class="accordion card" data-acc="tw_cal" ${isAccOpen("tw_cal")}>
       <summary class="acc-summary">
-        <span>⑧ 台灣國定假日與補班日</span>
+        <span>⑨ 台灣國定假日與補班日</span>
       </summary>
       <div class="acc-body">
-        ${renderSafeSection(ctx, "⑧ 台灣國定假日與補班日", () => `
+        ${renderSafeSection(ctx, "⑨ 台灣國定假日與補班日", () => `
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
           <span class="muted">供假日回饋規則判定使用</span>
           ${
@@ -3281,13 +3697,13 @@ export function renderSettingsTab(container, ctx) {
       </div>
     </details>
 
-    <!-- ⑨ 匯入／備份與系統資訊（預設收合） -->
+    <!-- ⑩ 匯入／備份與系統資訊（預設收合） -->
     <details class="accordion card" data-acc="backup_sys" ${isAccOpen("backup_sys")}>
       <summary class="acc-summary">
-        <span>⑨ 匯入／備份與系統資訊（DB v${ctx.db?.version || "--"}）</span>
+        <span>⑩ 匯入／備份與系統資訊（DB v${ctx.db?.version || "--"}）</span>
       </summary>
       <div class="acc-body">
-        ${renderSafeSection(ctx, "⑨ 匯入／備份與系統資訊", () => `
+        ${renderSafeSection(ctx, "⑩ 匯入／備份與系統資訊", () => `
         <div class="sys-summary-bar">
           <div>銀行 ${counts.banks ?? 0}｜卡片 ${counts.cards ?? 0}｜規則 ${
     counts.rules ?? 0
@@ -3332,6 +3748,13 @@ export function renderSettingsTab(container, ctx) {
       const key = det.getAttribute("data-acc");
       if (det.open) settingsState.openAccordions.add(key);
       else settingsState.openAccordions.delete(key);
+    });
+  });
+
+  // ③ Recurring Expense Management
+  container.querySelectorAll("[data-edit-recurring]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      openRecurringEditModal(ctx, btn.getAttribute("data-edit-recurring"));
     });
   });
 

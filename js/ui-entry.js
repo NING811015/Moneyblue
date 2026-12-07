@@ -10,6 +10,7 @@ import {
 } from "./constants.js";
 import { put, setAppState, updateInstallmentRecords } from "./db.js";
 import {
+  advanceRecurringDate,
   buildEditBatch,
   buildPassThroughBillBatch,
   buildPurchaseBatch,
@@ -17,6 +18,7 @@ import {
   buildReversalBatch,
   buildTicketSpendBatch,
   commitLedgerBatch,
+  formatRecurringFrequencyLabel,
   generateId,
   initializeTicketTracking,
   projectLedgerState,
@@ -31,7 +33,7 @@ import {
   resolveTransactionRewardSnapshot,
 } from "./reward-engine.js";
 
-function computeSnapshotForCardTx(
+export function computeSnapshotForCardTx(
   ctx,
   {
     card = null,
@@ -170,6 +172,9 @@ const entryState = {
   isInstallment: false,
   installmentPeriods: 3,
   remainderStrategy: "first",
+  repeatFreqUnit: null, // null | "day" | "week" | "month" | "year"
+  repeatIntervalStr: "1",
+  repeatTotalCountStr: "",
   isSpecialTicketCategory: false,
   passthroughAccountId: "",
   passthroughMode: "accrual",
@@ -1047,6 +1052,9 @@ export function renderGroupedTxListHtml(
               cls: "pill-accent",
             });
           }
+          if (tx.recurring_rule_id) {
+            pills.push({ label: "定期", cls: "" });
+          }
           if (tx.card_holder_type === "supplementary") {
             pills.push({ label: "附卡", cls: "pill-accent" });
           }
@@ -1726,6 +1734,19 @@ async function submitEntry(ctx) {
       card && entryState.isInstallment && entryState.currency === "TWD"
     );
     const instPeriods = isInst ? Number(entryState.installmentPeriods) || 3 : 1;
+    const repeatUnit = !isInst && entryState.repeatFreqUnit ? entryState.repeatFreqUnit : null;
+    const repeatInterval = repeatUnit
+      ? Math.max(1, Math.floor(Number(entryState.repeatIntervalStr) || 1))
+      : 1;
+    const rawRepeatTotal = String(entryState.repeatTotalCountStr || "").trim();
+    const repeatTotalOccurrences =
+      repeatUnit && rawRepeatTotal !== ""
+        ? Math.max(1, Math.floor(Number(rawRepeatTotal) || 1))
+        : null;
+    const shouldCreateRecurring = Boolean(
+      repeatUnit && (repeatTotalOccurrences === null || repeatTotalOccurrences > 1)
+    );
+    const recurringRuleId = shouldCreateRecurring ? generateId("rec") : null;
 
     const purchaseSnap = card
       ? computeSnapshotForCardTx(ctx, {
@@ -1763,6 +1784,8 @@ async function submitEntry(ctx) {
       projectId,
       merchant,
       note,
+      recurringRuleId,
+      recurringOccurrenceDate: shouldCreateRecurring ? txDate : null,
     });
 
     let installmentPlan = null;
@@ -1791,17 +1814,64 @@ async function submitEntry(ctx) {
       installmentPlan,
       installmentEvents,
     });
+    let createdRecurringLabel = "";
+    if (shouldCreateRecurring && recurringRuleId) {
+      const nowIso = new Date().toISOString();
+      const existingRules = Array.isArray(ctx.recurringRules)
+        ? ctx.recurringRules
+        : Array.isArray(ctx.appState?.recurring_rules)
+        ? ctx.appState.recurring_rules
+        : [];
+      const newRule = {
+        rule_id: recurringRuleId,
+        status: "active",
+        merchant: merchant || "",
+        expense_category: entryState.expenseCategory || "其他",
+        amount,
+        currency: entryState.currency || "TWD",
+        payment_instrument_type: instrumentType,
+        card_id: card?.card_id || null,
+        card_variant_currency: card ? entryState.cardVariantCurrency : null,
+        card_holder_type: card?.has_supplementary
+          ? entryState.cardHolderType
+          : "primary",
+        channel_mode: resolvedChannelMode,
+        is_overseas_acquirer: resolvedOverseasAcq,
+        payment_channel: resolvedChannel,
+        note: note || null,
+        project_id: projectId || null,
+        freq_unit: repeatUnit,
+        freq_interval: repeatInterval,
+        anchor_date: txDate,
+        anchor_step: 1,
+        next_run_date: advanceRecurringDate(txDate, repeatUnit, repeatInterval, 1),
+        total_occurrences: repeatTotalOccurrences,
+        executed_count: 1,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      await setAppState(ctx.db, "recurring_rules", [...existingRules, newRule]);
+      createdRecurringLabel = formatRecurringFrequencyLabel(
+        repeatUnit,
+        repeatInterval
+      );
+    }
     entryState.amountStr = "";
     entryState.merchant = "";
     entryState.note = "";
     entryState.channelMode = "physical";
     entryState.isOverseasAcquirer = false;
     entryState.isInstallment = false;
+    entryState.repeatFreqUnit = null;
+    entryState.repeatIntervalStr = "1";
+    entryState.repeatTotalCountStr = "";
     await ctx.reloadState();
     ctx.renderActiveTab();
     ctx.showToast(
       installmentPlan
         ? `已記帳並建立 ${installmentPlan.periods} 期分期計畫`
+        : createdRecurringLabel
+        ? `已記帳並建立「${createdRecurringLabel}」定期排程`
         : "記帳成功"
     );
   } catch (err) {
@@ -1889,10 +1959,58 @@ export function renderEntryTab(container, ctx) {
   if (isDebitCard && entryState.isInstallment) {
     entryState.isInstallment = false;
   }
-  const instBtnDisabled = entryState.currency !== "TWD" || isDebitCard;
+  const canUseInstallment = entryState.currency === "TWD" && !isDebitCard && !isCashSelected;
+  if (!canUseInstallment && entryState.isInstallment) {
+    entryState.isInstallment = false;
+  }
   const instBtnLabel = entryState.isInstallment
     ? `${Number(entryState.installmentPeriods) || 3}期`
-    : "不分期";
+    : entryState.repeatFreqUnit
+    ? formatRecurringFrequencyLabel(
+        entryState.repeatFreqUnit,
+        entryState.repeatIntervalStr
+      )
+    : "單次";
+  const repeatIntervalLabelMap = {
+    day: "每幾天",
+    week: "每幾週",
+    month: "每幾月",
+    year: "每幾年",
+  };
+  const repeatConfigRowHtml =
+    !entryState.isInstallment && entryState.repeatFreqUnit
+      ? `<div class="entry-repeat-config">
+          <div class="field">
+            <label for="entry-repeat-interval">${ctx.escapeHtml(
+              repeatIntervalLabelMap[entryState.repeatFreqUnit] || "每幾月"
+            )}</label>
+            <input
+              id="entry-repeat-interval"
+              name="entry_repeat_interval"
+              type="number"
+              inputmode="numeric"
+              min="1"
+              step="1"
+              class="input input-sm"
+              value="${ctx.escapeHtml(entryState.repeatIntervalStr || "1")}"
+            />
+          </div>
+          <div class="field">
+            <label for="entry-repeat-count">重複次數</label>
+            <input
+              id="entry-repeat-count"
+              name="entry_repeat_count"
+              type="number"
+              inputmode="numeric"
+              min="1"
+              step="1"
+              class="input input-sm"
+              placeholder="持續"
+              value="${ctx.escapeHtml(entryState.repeatTotalCountStr || "")}"
+            />
+          </div>
+        </div>`
+      : "";
 
   container.innerHTML = `
     ${
@@ -2024,7 +2142,7 @@ export function renderEntryTab(container, ctx) {
         ${
           !isCashSelected && selectedCard
             ? `
-          <!-- ⑤ 左 消費通路｜右 分期 -->
+          <!-- ⑤ 左 消費通路｜右 分期/重複 -->
           <div class="entry-row">
             <div class="entry-row-ch-inst">
               <div style="min-width:0;display:flex;flex-direction:column;gap:2px;">
@@ -2042,19 +2160,19 @@ export function renderEntryTab(container, ctx) {
                 </div>
               </div>
               <div class="entry-inst-col">
-                <span class="field-label">分期</span>
+                <span class="field-label">分期/重複</span>
                 <button
                   type="button"
                   id="btn-entry-inst-picker"
                   class="picker-trigger picker-trigger-sm entry-inst-btn"
-                  aria-label="選擇分期期數"
-                  ${instBtnDisabled ? "disabled" : ""}
+                  aria-label="選擇分期或重複頻率"
                 >
                   <span>${ctx.escapeHtml(instBtnLabel)}</span>
                   <span class="muted">▾</span>
                 </button>
               </div>
             </div>
+            ${repeatConfigRowHtml}
             ${
               instWarnings.length > 0
                 ? `<div class="callout ${
@@ -2065,7 +2183,23 @@ export function renderEntryTab(container, ctx) {
                 : ""
             }
           </div>`
-            : ""
+            : `
+          <!-- ⑤ 現金模式：分期/重複（僅重複） -->
+          <div class="entry-row">
+            <div class="field">
+              <span class="field-label">分期/重複</span>
+              <button
+                type="button"
+                id="btn-entry-inst-picker"
+                class="picker-trigger picker-trigger-sm entry-inst-btn"
+                aria-label="選擇重複頻率"
+              >
+                <span>${ctx.escapeHtml(instBtnLabel)}</span>
+                <span class="muted">▾</span>
+              </button>
+            </div>
+            ${repeatConfigRowHtml}
+          </div>`
         }
 
         ${
@@ -2394,29 +2528,66 @@ export function renderEntryTab(container, ctx) {
   container
     .querySelector("#btn-entry-inst-picker")
     ?.addEventListener("click", () => {
+      const pickerOpts = [
+        { value: "once", label: "單次", group: "" },
+        ...(canUseInstallment
+          ? [3, 6, 12, 18, 24].map((n) => ({
+              value: `inst:${n}`,
+              label: `${n}期`,
+              group: "分期",
+            }))
+          : []),
+        { value: "rep:day", label: "每天", group: "重複" },
+        { value: "rep:week", label: "每週", group: "重複" },
+        { value: "rep:month", label: "每月", group: "重複" },
+        { value: "rep:year", label: "每年", group: "重複" },
+      ];
+      const currentVal = entryState.isInstallment
+        ? `inst:${Number(entryState.installmentPeriods) || 3}`
+        : entryState.repeatFreqUnit
+        ? `rep:${entryState.repeatFreqUnit}`
+        : "once";
       ctx.openPickerModal({
-        title: "分期期數",
-        options: [
-          { value: "0", label: "不分期" },
-          ...[3, 6, 12, 18, 24].map((n) => ({
-            value: String(n),
-            label: `${n}期`,
-          })),
-        ],
-        selectedValue: entryState.isInstallment
-          ? String(entryState.installmentPeriods || 3)
-          : "0",
+        title: "分期／重複",
+        layout: "grid4",
+        options: pickerOpts,
+        selectedValue: currentVal,
         onSelect: (val) => {
-          const n = Number(val);
-          if (n > 0) {
-            entryState.isInstallment = true;
-            entryState.installmentPeriods = n;
+          const s = String(val || "once");
+          if (s.startsWith("inst:")) {
+            const n = Number(s.slice(5));
+            entryState.isInstallment = n > 0;
+            entryState.installmentPeriods = n > 0 ? n : 3;
+            entryState.repeatFreqUnit = null;
+          } else if (s.startsWith("rep:")) {
+            entryState.isInstallment = false;
+            entryState.repeatFreqUnit = s.slice(4);
+            if (!entryState.repeatIntervalStr) entryState.repeatIntervalStr = "1";
           } else {
             entryState.isInstallment = false;
+            entryState.repeatFreqUnit = null;
           }
           ctx.renderActiveTab();
         },
       });
+    });
+
+  container
+    .querySelector("#entry-repeat-interval")
+    ?.addEventListener("input", (e) => {
+      entryState.repeatIntervalStr = e.target.value;
+      const btnSpan = container.querySelector("#btn-entry-inst-picker span");
+      if (btnSpan && entryState.repeatFreqUnit) {
+        btnSpan.textContent = formatRecurringFrequencyLabel(
+          entryState.repeatFreqUnit,
+          entryState.repeatIntervalStr
+        );
+      }
+    });
+  container
+    .querySelector("#entry-repeat-count")
+    ?.addEventListener("input", (e) => {
+      entryState.repeatTotalCountStr = e.target.value;
     });
 
   container.querySelectorAll("[data-select-ticket]").forEach((btn) => {

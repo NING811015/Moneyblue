@@ -2214,6 +2214,13 @@ button.switch-plan-trigger {
   color: var(--accent-hover);
 }
 
+.entry-repeat-config {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 8px;
+}
+
 /* Toast */
 .toast {
   position: fixed;

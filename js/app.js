@@ -12,14 +12,19 @@ import {
   normalizeMerchantText,
 } from "./constants.js";
 import { deleteById, loadAllStores, openDB, put, setAppState } from "./db.js";
-import { projectLedgerState } from "./ledger.js";
+import {
+  buildPurchaseBatch,
+  collectDueRecurringOccurrences,
+  commitLedgerBatch,
+  projectLedgerState,
+} from "./ledger.js";
 import {
   computePeriodKey,
   evaluateRegistrationStatus,
 } from "./reward-engine.js";
 import { renderBillingTab } from "./ui-billing.js";
 import { renderDecideTab } from "./ui-decide.js";
-import { renderEntryTab } from "./ui-entry.js";
+import { computeSnapshotForCardTx, renderEntryTab } from "./ui-entry.js";
 import { renderSettingsTab } from "./ui-settings.js";
 
 const bootStart = performance.now();
@@ -518,6 +523,9 @@ const ctx = {
       ...(stateMap.tw_calendar_overrides || {}),
     };
     ctx.monthlyConditions = stateMap.monthly_conditions || {};
+    ctx.recurringRules = Array.isArray(stateMap.recurring_rules)
+      ? stateMap.recurring_rules
+      : [];
     ctx.fxRates = {
       ...DEFAULT_FX_RATES,
       ...(stateMap.custom_fx_rates || {}),
@@ -879,6 +887,79 @@ async function registerServiceWorker() {
   }
 }
 
+async function runDueRecurringRules() {
+  if (!ctx.db || !Array.isArray(ctx.recurringRules) || ctx.recurringRules.length === 0) {
+    return 0;
+  }
+  const { dueItems, updatedRules, rulesChanged } = collectDueRecurringOccurrences({
+    rules: ctx.recurringRules,
+    existingTransactions: ctx.rawStores.transactions || [],
+    todayIso: todayIso(),
+  });
+  if (!rulesChanged && dueItems.length === 0) return 0;
+
+  let postedCount = 0;
+  const workingTxs = [...(ctx.rawStores.transactions || [])];
+
+  for (const { rule, occurrenceDate } of dueItems) {
+    const isCard = Boolean(rule.card_id);
+    const card = isCard ? ctx.cardsById[rule.card_id] || null : null;
+    const snap = card
+      ? computeSnapshotForCardTx(ctx, {
+          card,
+          amount: Number(rule.amount),
+          currency: rule.currency || "TWD",
+          txDate: occurrenceDate,
+          paymentChannel: rule.payment_channel || "實體卡",
+          channelMode: rule.channel_mode || "physical",
+          isOverseasAcquirer: Boolean(rule.is_overseas_acquirer),
+          merchant: rule.merchant || "",
+          isInstallment: false,
+          installmentPeriods: 1,
+          transactionsOverride: workingTxs,
+        })
+      : { activeSwitchPlanId: null, matchedRuleId: null, recordedRewardTwd: null };
+
+    const batch = buildPurchaseBatch({
+      amount: Number(rule.amount),
+      currency: rule.currency || "TWD",
+      cardId: isCard ? rule.card_id : null,
+      cardVariantCurrency: isCard ? rule.card_variant_currency || null : null,
+      cardHolderType: isCard ? rule.card_holder_type || "primary" : "primary",
+      activeSwitchPlanId: snap.activeSwitchPlanId,
+      matchedRuleId: snap.matchedRuleId,
+      recordedRewardTwd: snap.recordedRewardTwd,
+      paymentChannel: isCard ? rule.payment_channel || "實體卡" : "現金",
+      channelMode: isCard ? rule.channel_mode || "physical" : "physical",
+      isOverseasAcquirer: isCard ? Boolean(rule.is_overseas_acquirer) : false,
+      paymentInstrumentType: isCard
+        ? card?.card_type === "debit"
+          ? "debit_card"
+          : "credit_card"
+        : "cash",
+      paymentInstrumentId: isCard ? rule.card_id : null,
+      expenseCategory: rule.expense_category || "其他",
+      transactionDate: occurrenceDate,
+      projectId: rule.project_id || null,
+      merchant: rule.merchant || null,
+      note: rule.note || null,
+      recurringRuleId: rule.rule_id,
+      recurringOccurrenceDate: occurrenceDate,
+    });
+    await commitLedgerBatch(ctx.db, batch);
+    workingTxs.push(...(batch.transactions || []));
+    postedCount += 1;
+  }
+
+  if (rulesChanged) {
+    await setAppState(ctx.db, "recurring_rules", updatedRules);
+  }
+  if (postedCount > 0 || rulesChanged) {
+    await ctx.reloadState();
+  }
+  return postedCount;
+}
+
 async function init() {
   setupShellListeners();
   window.addEventListener("online", () => {
@@ -898,6 +979,14 @@ async function init() {
       },
     });
     await ctx.reloadState();
+    try {
+      const autoPosted = await runDueRecurringRules();
+      if (autoPosted > 0) {
+        showToast(`已自動補記 ${autoPosted} 筆定期消費`);
+      }
+    } catch (recErr) {
+      console.warn("Recurring auto-post skipped:", recErr);
+    }
     ctx.bootMs = Math.round(performance.now() - bootStart);
     ctx.renderActiveTab();
   } catch (err) {
