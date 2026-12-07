@@ -429,17 +429,6 @@ function renderRecCard(ctx, item, idx, isVerified, txDate) {
             .join("")}
         </div>
         <div class="rec-actions-inline">
-          ${
-            regTarget && regTarget.rule
-              ? `<button type="button" class="btn btn-xs ${
-                  regTarget.regStatus.eligible ? "btn-reg-done" : "btn-reg-todo"
-                }" data-quick-reg="${ctx.escapeHtml(
-                  regTarget.rule.rule_id
-                )}" data-quick-card="${ctx.escapeHtml(card.card_id)}">
-                  ${regTarget.regStatus.eligible ? "已登錄" : "未登錄"}
-                </button>`
-              : ""
-          }
           <button
             type="button"
             class="btn btn-primary btn-xs"
@@ -575,20 +564,6 @@ function renderDecideResultsHtml(ctx) {
 }
 
 function bindResultActions(resultsEl, ctx, itemByKey) {
-  resultsEl.querySelectorAll("[data-quick-reg]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const rule = ctx.rulesById[btn.getAttribute("data-quick-reg")];
-      const card = ctx.cardsById[btn.getAttribute("data-quick-card")];
-      if (rule && card) {
-        await ctx.toggleRuleRegistration({
-          rule,
-          card,
-          txDate: decideState.txDate,
-        });
-      }
-    });
-  });
-
   resultsEl.querySelectorAll("[data-view-card]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const cardId = btn.getAttribute("data-view-card");

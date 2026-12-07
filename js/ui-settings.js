@@ -724,7 +724,7 @@ function renderSwitchGroupsHtml(ctx) {
         seriesLabel
       )}</span>
           </div>
-          <button type="button" id="${selId}" class="picker-trigger picker-trigger-sm" style="width:auto;max-width:170px;" data-switch-group-btn="${ctx.escapeHtml(
+          <button type="button" id="${selId}" class="picker-trigger picker-trigger-sm switch-plan-trigger" data-switch-group-btn="${ctx.escapeHtml(
         grp.key
       )}" data-switch-mode="${mode}" data-current="${ctx.escapeHtml(
         current
@@ -737,103 +737,195 @@ function renderSwitchGroupsHtml(ctx) {
     .join("");
 }
 
-function openSettingsTicketEnableModal(ctx, ticket) {
-  ctx.openModal({
-    title: `啟用電子票證：${ticket.name}`,
-    bodyHtml: `
-      <div class="muted" style="margin-bottom:8px;">
-        請輸入目前卡片餘額以啟用（留空視為 0）。
-      </div>
-      <div class="field">
-        <label for="en-ticket-bal">目前實際餘額（元）</label>
-        <input id="en-ticket-bal" name="en_ticket_bal" type="number" min="0" step="1" class="input" value="" placeholder="0" />
-      </div>
-    `,
-    actions: [
-      {
-        label: "取消",
-        className: "btn",
-        onClick: () => {
-          ctx.closeModal();
-          ctx.renderActiveTab();
-        },
-      },
-      {
-        label: "啟用",
-        className: "btn btn-primary",
-        onClick: async () => {
-          const rawTrim =
-            document.getElementById("en-ticket-bal")?.value?.trim() || "";
-          const initBal = rawTrim === "" ? 0 : Number(rawTrim);
-          if (!Number.isFinite(initBal) || initBal < 0) {
-            ctx.showToast("請輸入大於或等於 0 的實際餘額");
-            return;
-          }
-          const updatedSub = {
-            ...initializeTicketTracking(ticket, "tracked", {
-              initialBalance: initBal,
-            }),
-            is_enabled: true,
-            updated_at: new Date().toISOString(),
-          };
-          await put(ctx.db, "sub_accounts", updatedSub);
-          ctx.closeModal();
-          await ctx.reloadState();
-          ctx.renderActiveTab();
-          ctx.showToast(`已啟用「${ticket.name}」（餘額 NT$ ${ctx.fmtNum(initBal)}）`);
-        },
-      },
-    ],
-  });
-}
-
-function openSettingsTicketAdjustModal(ctx, ticket) {
+function openSettingsTicketMaintainModal(ctx, ticket) {
+  const hasHistory = (ctx.rawStores.transactions || []).some(
+    (tx) => tx && tx.account_id === ticket.sub_account_id
+  );
   const projectedBal = ctx.ledger.subAccountBalances[ticket.sub_account_id];
-  const isUninit =
-    projectedBal === null ||
-    projectedBal === undefined ||
-    ticket.balance_tracking === "uninitialized";
-  const currentNum = isUninit ? 0 : Number(projectedBal);
+  const wasTracked =
+    ticket.balance_tracking === "tracked" &&
+    projectedBal !== null &&
+    projectedBal !== undefined;
+  const currentNum = wasTracked ? Number(projectedBal) : 0;
 
+  // State 1: Disabled & fresh (no history, not tracked)
+  if (!ticket.is_enabled && !hasHistory && !wasTracked) {
+    ctx.openModal({
+      title: `電子票證維護：${ticket.name}`,
+      bodyHtml: `
+        <div class="muted" style="margin-bottom:8px;">
+          請輸入目前票證實際餘額以啟用記帳與餘額追蹤（留空視為 0）。
+        </div>
+        <div class="field">
+          <label for="tm-bal">目前實際餘額（元）</label>
+          <input id="tm-bal" name="tm_bal" type="number" min="0" step="1" class="input" value="" placeholder="0" />
+        </div>
+      `,
+      actions: [
+        { label: "取消", className: "btn", onClick: () => ctx.closeModal() },
+        {
+          label: "確認啟用",
+          className: "btn btn-primary",
+          onClick: async () => {
+            const rawTrim =
+              document.getElementById("tm-bal")?.value?.trim() || "";
+            const initBal = rawTrim === "" ? 0 : Number(rawTrim);
+            if (!Number.isFinite(initBal) || initBal < 0) {
+              ctx.showToast("請輸入大於或等於 0 的實際餘額");
+              return;
+            }
+            const updatedSub = {
+              ...initializeTicketTracking(ticket, "tracked", {
+                initialBalance: initBal,
+              }),
+              is_enabled: true,
+              updated_at: new Date().toISOString(),
+            };
+            await put(ctx.db, "sub_accounts", updatedSub);
+            ctx.closeModal();
+            await ctx.reloadState();
+            ctx.renderActiveTab();
+            ctx.showToast(`已啟用「${ticket.name}」（餘額 NT$ ${ctx.fmtNum(initBal)}）`);
+          },
+        },
+      ],
+    });
+    return;
+  }
+
+  // State 2: Disabled & has prior history or tracking
+  if (!ticket.is_enabled) {
+    ctx.openModal({
+      title: `電子票證維護：${ticket.name}`,
+      bodyHtml: `
+        <div class="muted" style="margin-bottom:8px;">
+          目前帳面餘額：<strong>NT$ ${ctx.fmtNum(
+            currentNum
+          )}</strong>。留空將直接維持原餘額並啟用；若有出入請填入最新實際餘額。
+        </div>
+        <div class="field">
+          <label for="tm-bal">更新實際餘額（元）</label>
+          <input id="tm-bal" name="tm_bal" type="number" step="1" class="input" value="" placeholder="留空維持原餘額" />
+        </div>
+      `,
+      actions: [
+        { label: "取消", className: "btn", onClick: () => ctx.closeModal() },
+        {
+          label: "確認啟用",
+          className: "btn btn-primary",
+          onClick: async () => {
+            const rawTrim =
+              document.getElementById("tm-bal")?.value?.trim() || "";
+            if (rawTrim === "") {
+              await put(ctx.db, "sub_accounts", {
+                ...ticket,
+                is_enabled: true,
+                updated_at: new Date().toISOString(),
+              });
+              ctx.closeModal();
+              await ctx.reloadState();
+              ctx.renderActiveTab();
+              ctx.showToast(
+                `已重新啟用「${ticket.name}」（維持餘額 NT$ ${ctx.fmtNum(currentNum)}）`
+              );
+              return;
+            }
+            const actualBal = Number(rawTrim);
+            if (!Number.isFinite(actualBal)) {
+              ctx.showToast("請輸入有效的實際餘額");
+              return;
+            }
+            if (wasTracked) {
+              if (actualBal !== currentNum) {
+                const batch = buildBalanceAdjustmentBatch({
+                  subAccountId: ticket.sub_account_id,
+                  actualBalance: actualBal,
+                  currentBalance: currentNum,
+                  transactionDate: ctx.todayIso(),
+                  note: "重新啟用校正餘額",
+                });
+                await commitLedgerBatch(ctx.db, batch);
+              }
+              await put(ctx.db, "sub_accounts", {
+                ...ticket,
+                is_enabled: true,
+                updated_at: new Date().toISOString(),
+              });
+            } else {
+              if (actualBal < 0) {
+                ctx.showToast("初始實際餘額不可小於 0");
+                return;
+              }
+              const updatedSub = {
+                ...initializeTicketTracking(ticket, "tracked", {
+                  initialBalance: actualBal,
+                }),
+                is_enabled: true,
+                updated_at: new Date().toISOString(),
+              };
+              await put(ctx.db, "sub_accounts", updatedSub);
+            }
+            ctx.closeModal();
+            await ctx.reloadState();
+            ctx.renderActiveTab();
+            ctx.showToast(`已啟用「${ticket.name}」（餘額 NT$ ${ctx.fmtNum(actualBal)}）`);
+          },
+        },
+      ],
+    });
+    return;
+  }
+
+  // State 3: Enabled ticket (update balance or disable)
   ctx.openModal({
-    title: ticket.name,
+    title: `電子票證維護：${ticket.name}`,
     bodyHtml: `
       <div class="muted" style="margin-bottom:8px;">
-        ${
-          isUninit
-            ? `此票證尚未設定初始餘額。請輸入目前卡片餘額以啟用（新卡請填 0）。`
-            : `目前帳面投影餘額：<strong>NT$ ${ctx.fmtNum(
-                currentNum
-              )}</strong>（將產生 Append-Only 調整分錄）`
-        }
+        目前帳面餘額：<strong>NT$ ${ctx.fmtNum(
+          currentNum
+        )}</strong>。輸入實際餘額即可同步更新（留空視為 0）。
       </div>
       <div class="form-row-2">
         <div class="field">
-          <label for="st-adj-bal">實際餘額 (TWD，留空視為 0)</label>
-          <input id="st-adj-bal" name="st_adj_bal" type="number" min="${
-            isUninit ? "0" : ""
-          }" class="input" value="" placeholder="0" />
+          <label for="tm-bal">更新實際餘額（元）</label>
+          <input id="tm-bal" name="tm_bal" type="number" step="1" class="input" value="" placeholder="0" />
         </div>
         <div class="field">
-          <label for="st-adj-note">備註</label>
-          <input id="st-adj-note" name="st_adj_note" type="text" class="input" value="手動校正餘額" />
+          <label for="tm-note">備註</label>
+          <input id="tm-note" name="tm_note" type="text" class="input" value="手動校正餘額" />
         </div>
       </div>
     `,
     actions: [
+      {
+        label: "停用此票證",
+        className: "btn btn-danger modal-act-left",
+        onClick: async () => {
+          await put(ctx.db, "sub_accounts", {
+            ...ticket,
+            is_enabled: false,
+            is_pinned: false,
+            updated_at: new Date().toISOString(),
+          });
+          ctx.closeModal();
+          await ctx.reloadState();
+          ctx.renderActiveTab();
+          ctx.showToast(`已停用「${ticket.name}」（原餘額與歷史紀錄已保留）`);
+        },
+      },
       { label: "取消", className: "btn", onClick: () => ctx.closeModal() },
       {
-        label: isUninit ? "啟用追蹤" : "確認校正",
+        label: "儲存餘額",
         className: "btn btn-primary",
         onClick: async () => {
           const rawTrim =
-            document.getElementById("st-adj-bal")?.value?.trim() || "";
+            document.getElementById("tm-bal")?.value?.trim() || "";
           const actualBal = rawTrim === "" ? 0 : Number(rawTrim);
           if (!Number.isFinite(actualBal)) {
             ctx.showToast("請輸入有效的實際餘額");
             return;
           }
-          if (isUninit) {
+          if (!wasTracked) {
             if (actualBal < 0) {
               ctx.showToast("初始實際餘額不可小於 0");
               return;
@@ -848,11 +940,11 @@ function openSettingsTicketAdjustModal(ctx, ticket) {
             ctx.closeModal();
             await ctx.reloadState();
             ctx.renderActiveTab();
-            ctx.showToast(`已設定「${ticket.name}」餘額（NT$ ${ctx.fmtNum(actualBal)}）`);
+            ctx.showToast(`已更新「${ticket.name}」餘額（NT$ ${ctx.fmtNum(actualBal)}）`);
             return;
           }
           const note =
-            document.getElementById("st-adj-note")?.value?.trim() || "手動校正餘額";
+            document.getElementById("tm-note")?.value?.trim() || "手動校正餘額";
           const batch = buildBalanceAdjustmentBatch({
             subAccountId: ticket.sub_account_id,
             actualBalance: actualBal,
@@ -865,7 +957,7 @@ function openSettingsTicketAdjustModal(ctx, ticket) {
           await ctx.reloadState();
           ctx.renderActiveTab();
           ctx.showToast(
-            `已校正餘額（差額 ${batch.delta >= 0 ? "+" : ""}${ctx.fmtNum(
+            `已儲存餘額（差額 ${batch.delta >= 0 ? "+" : ""}${ctx.fmtNum(
               batch.delta
             )} 元）`
           );
@@ -1496,8 +1588,10 @@ function openCardDetailModal(ctx, cardId) {
     (r) => r && (r.card_ids || []).includes(card.card_id)
   );
 
+  const bankShort = bank?.short_name || bank?.name || "";
+
   ctx.openModal({
-    title: `${bank?.short_name || bank?.name || ""}｜${card.name}`,
+    title: `${bankShort ? `${bankShort}｜` : ""}卡片維護`,
     bodyHtml: `
       ${
         isClosed
@@ -1508,21 +1602,20 @@ function openCardDetailModal(ctx, cardId) {
             </div>`
           : ""
       }
-      <div class="form-row-2" style="align-items:end;margin-bottom:10px;">
+      <div class="field" style="margin-bottom:8px;">
+        <label for="mc-name">卡片名稱</label>
+        <input id="mc-name" name="mc_name" type="text" class="input input-sm" value="${ctx.escapeHtml(
+          card.name || ""
+        )}" />
+      </div>
+      <div class="card-maint-row2" style="margin-bottom:10px;">
         <div class="field">
-          <label for="mc-exp">卡片到期日 (YYYY-MM-DD / MM/YY)</label>
+          <label for="mc-exp">卡片到期日</label>
           <input id="mc-exp" name="mc_exp" type="text" class="input input-sm" value="${ctx.escapeHtml(
             card.expiry_date || ""
-          )}" placeholder="2030-10-31" />
+          )}" placeholder="YYYY-MM-DD" />
         </div>
-        <div class="btn-row-right">
-          <button type="button" class="btn btn-sm btn-primary" id="btn-save-mc-exp">更新到期日</button>
-          ${
-            isClosed
-              ? `<button type="button" class="btn btn-sm btn-soft" id="btn-reopen-card">恢復啟用</button>`
-              : `<button type="button" class="btn btn-sm btn-danger" id="btn-close-card">標記停卡</button>`
-          }
-        </div>
+        <button type="button" class="btn btn-sm btn-primary" id="btn-save-mc-settings" style="height:36px;">儲存設定</button>
       </div>
 
       <div class="section-title">
@@ -1573,101 +1666,144 @@ function openCardDetailModal(ctx, cardId) {
                     </div>
                     <button type="button" class="btn btn-xs" data-mc-edit-rule="${ctx.escapeHtml(
                       r.rule_id
-                    )}">編輯</button>
+                    )}" aria-label="編輯規則 ${ctx.escapeHtml(r.plan_name)}">✏️</button>
                   </div>`;
               })
               .join("")
       }
     `,
-    actions: [{ label: "關閉", className: "btn", onClick: () => ctx.closeModal() }],
+    actions: [
+      isClosed
+        ? {
+            label: "恢復啟用",
+            className: "btn btn-soft modal-act-left",
+            onClick: async () => {
+              await put(ctx.db, "cards", {
+                ...card,
+                status: "active",
+                closed_date: null,
+                revision: (card.revision || 1) + 1,
+                updated_at: new Date().toISOString(),
+              });
+              const linkedTickets = Object.values(ctx.subAccountsById).filter(
+                (s) =>
+                  s &&
+                  s.type === "e_ticket" &&
+                  (s.parent_card_id === card.card_id ||
+                    s.sub_account_id === card.linked_ticket_id)
+              );
+              if (linkedTickets.length > 0) {
+                await bulkPut(
+                  ctx.db,
+                  "sub_accounts",
+                  linkedTickets.map((t) => ({
+                    ...t,
+                    status: "active",
+                    updated_at: new Date().toISOString(),
+                  }))
+                );
+              }
+              await ctx.reloadState();
+              ctx.renderActiveTab();
+              ctx.showToast(`已恢復啟用「${card.name}」`);
+              openCardDetailModal(ctx, cardId);
+            },
+          }
+        : {
+            label: "標記停卡",
+            className: "btn btn-danger modal-act-left",
+            onClick: async () => {
+              const today = ctx.todayIso();
+              await put(ctx.db, "cards", {
+                ...card,
+                status: "closed",
+                closed_date: card.closed_date || today,
+                needs_expiry_update: false,
+                revision: (card.revision || 1) + 1,
+                updated_at: new Date().toISOString(),
+              });
+              const linkedTickets = Object.values(ctx.subAccountsById).filter(
+                (s) =>
+                  s &&
+                  s.type === "e_ticket" &&
+                  (s.parent_card_id === card.card_id ||
+                    s.sub_account_id === card.linked_ticket_id)
+              );
+              if (linkedTickets.length > 0) {
+                await bulkPut(
+                  ctx.db,
+                  "sub_accounts",
+                  linkedTickets.map((t) => ({
+                    ...t,
+                    status: "closed",
+                    is_enabled: false,
+                    is_pinned: false,
+                    updated_at: new Date().toISOString(),
+                  }))
+                );
+              }
+              await ctx.reloadState();
+              ctx.renderActiveTab();
+              ctx.showToast(`已將「${card.name}」標記停卡`);
+              openCardDetailModal(ctx, cardId);
+            },
+          },
+      { label: "關閉", className: "btn", onClick: () => ctx.closeModal() },
+    ],
     onMount: (bodyEl) => {
       bodyEl
-        .querySelector("#btn-save-mc-exp")
+        .querySelector("#btn-save-mc-settings")
         ?.addEventListener("click", async () => {
+          const newName =
+            bodyEl.querySelector("#mc-name")?.value?.trim() || "";
+          if (!newName) {
+            ctx.showToast("卡片名稱不可為空");
+            return;
+          }
           const exp = bodyEl.querySelector("#mc-exp")?.value?.trim() || null;
+          const oldName = String(card.name || "");
+          const nameChanged = newName !== oldName;
+          const nowIso = new Date().toISOString();
+
           await put(ctx.db, "cards", {
             ...card,
+            name: newName,
             expiry_date: exp,
             needs_expiry_update: !exp,
+            source: nameChanged ? "manual" : card.source || "seed",
             revision: (card.revision || 1) + 1,
-            updated_at: new Date().toISOString(),
+            updated_at: nowIso,
           });
-          await ctx.reloadState();
-          ctx.renderActiveTab();
-          ctx.showToast(`已更新 ${card.name} 到期日`);
-          openCardDetailModal(ctx, cardId);
-        });
 
-      bodyEl
-        .querySelector("#btn-close-card")
-        ?.addEventListener("click", async () => {
-          const today = ctx.todayIso();
-          await put(ctx.db, "cards", {
-            ...card,
-            status: "closed",
-            closed_date: card.closed_date || today,
-            needs_expiry_update: false,
-            revision: (card.revision || 1) + 1,
-            updated_at: new Date().toISOString(),
-          });
-          // Sync linked e_ticket status to closed & disabled
-          const linkedTickets = Object.values(ctx.subAccountsById).filter(
-            (s) =>
-              s &&
-              s.type === "e_ticket" &&
-              (s.parent_card_id === card.card_id ||
-                s.sub_account_id === card.linked_ticket_id)
-          );
-          if (linkedTickets.length > 0) {
-            await bulkPut(
-              ctx.db,
-              "sub_accounts",
-              linkedTickets.map((t) => ({
-                ...t,
-                status: "closed",
-                is_enabled: false,
-                is_pinned: false,
-                updated_at: new Date().toISOString(),
-              }))
+          if (nameChanged && oldName) {
+            const linkedTicketsToRename = Object.values(
+              ctx.subAccountsById
+            ).filter(
+              (s) =>
+                s &&
+                s.type === "e_ticket" &&
+                (s.parent_card_id === card.card_id ||
+                  s.sub_account_id === card.linked_ticket_id) &&
+                typeof s.name === "string" &&
+                s.name.includes(oldName)
             );
+            if (linkedTicketsToRename.length > 0) {
+              await bulkPut(
+                ctx.db,
+                "sub_accounts",
+                linkedTicketsToRename.map((t) => ({
+                  ...t,
+                  name: t.name.replaceAll(oldName, newName),
+                  source: "manual",
+                  updated_at: nowIso,
+                }))
+              );
+            }
           }
-          await ctx.reloadState();
-          ctx.renderActiveTab();
-          ctx.showToast(`已將「${card.name}」標記停卡`);
-          openCardDetailModal(ctx, cardId);
-        });
 
-      bodyEl
-        .querySelector("#btn-reopen-card")
-        ?.addEventListener("click", async () => {
-          await put(ctx.db, "cards", {
-            ...card,
-            status: "active",
-            closed_date: null,
-            revision: (card.revision || 1) + 1,
-            updated_at: new Date().toISOString(),
-          });
-          const linkedTickets = Object.values(ctx.subAccountsById).filter(
-            (s) =>
-              s &&
-              s.type === "e_ticket" &&
-              (s.parent_card_id === card.card_id ||
-                s.sub_account_id === card.linked_ticket_id)
-          );
-          if (linkedTickets.length > 0) {
-            await bulkPut(
-              ctx.db,
-              "sub_accounts",
-              linkedTickets.map((t) => ({
-                ...t,
-                status: "active",
-                updated_at: new Date().toISOString(),
-              }))
-            );
-          }
           await ctx.reloadState();
           ctx.renderActiveTab();
-          ctx.showToast(`已恢復啟用「${card.name}」`);
+          ctx.showToast(`已儲存「${newName}」卡片設定`);
           openCardDetailModal(ctx, cardId);
         });
 
@@ -1843,7 +1979,7 @@ function renderCardCentricManagement(ctx) {
                       ${rulePill}
                       <button type="button" class="btn btn-xs" data-open-card="${ctx.escapeHtml(
                         card.card_id
-                      )}">維護</button>
+                      )}" aria-label="維護 ${ctx.escapeHtml(card.name)}">✏️</button>
                     </div>
                   </div>`;
               })
@@ -1871,7 +2007,7 @@ function renderCardCentricManagement(ctx) {
                         )}</span>
                         <button type="button" class="btn btn-xs" data-open-card="${ctx.escapeHtml(
                           c.card_id
-                        )}">維護</button>
+                        )}" aria-label="維護 ${ctx.escapeHtml(c.name)}">✏️</button>
                       </div>
                     </div>`
                 )
@@ -2244,35 +2380,36 @@ export function renderSettingsTab(container, ctx) {
                 .map((t) => {
                   const idSafe = ctx.escapeHtml(t.sub_account_id);
                   const bal = ctx.ledger.subAccountBalances[t.sub_account_id];
-                  const statusPill = !t.is_enabled
-                    ? ""
-                    : t.balance_tracking === "tracked" && bal !== null && bal !== undefined
-                    ? `<span class="pill pill-ok">餘 $${ctx.fmtNum(bal)}</span>`
-                    : `<span class="pill">尚未設定餘額</span>`;
+                  const balText =
+                    bal !== null && bal !== undefined
+                      ? `NT$ ${ctx.fmtNum(bal)}`
+                      : "尚未設定";
+                  const pinSlotHtml = t.is_enabled
+                    ? `<span class="ticket-pin-slot">
+                        <button type="button" class="btn btn-xs ${
+                          t.is_pinned ? "btn-primary" : ""
+                        }" data-toggle-ticket-pin="${idSafe}" aria-label="釘選 ${ctx.escapeHtml(
+                        t.name
+                      )}">📌</button>
+                      </span>`
+                    : `<span class="ticket-pin-slot" aria-hidden="true"></span>`;
                   return `
                     <div class="list-row" style="padding:5px 0;">
-                      <div style="min-width:0;">
-                        <strong>${ctx.escapeHtml(t.name)}</strong>
-                        ${statusPill}
+                      <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+                        ${pinSlotHtml}
+                        <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${ctx.escapeHtml(
+                          t.name
+                        )}</strong>
                       </div>
-                      <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+                      <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
                         ${
                           t.is_enabled
-                            ? `<button type="button" class="btn btn-xs" data-st-adjust-ticket="${idSafe}">校正</button>`
+                            ? `<span style="font-size:12px;font-weight:700;white-space:nowrap;">${balText}</span>`
                             : ""
                         }
-                        <label class="switch-pill" for="en-${idSafe}">
-                          <input id="en-${idSafe}" name="en_${idSafe}" type="checkbox" data-toggle-ticket-enabled="${idSafe}" ${
-                    t.is_enabled ? "checked" : ""
-                  } />
-                          <span>啟用</span>
-                        </label>
-                        <label class="switch-pill" for="pin-${idSafe}">
-                          <input id="pin-${idSafe}" name="pin_${idSafe}" type="checkbox" data-pin-ticket="${idSafe}" ${
-                    t.is_pinned ? "checked" : ""
-                  } />
-                          <span>釘選</span>
-                        </label>
+                        <button type="button" class="btn btn-xs" data-maintain-ticket="${idSafe}" aria-label="維護 ${ctx.escapeHtml(
+                    t.name
+                  )}">✏️</button>
                       </div>
                     </div>`;
                 })
@@ -2826,46 +2963,28 @@ export function renderSettingsTab(container, ctx) {
     ctx.showToast("已儲存匯率");
   });
 
-  // ④ E-Ticket Management (sole entry for enabling & initial balance)
-  container.querySelectorAll("[data-toggle-ticket-enabled]").forEach((chk) => {
-    chk.addEventListener("change", async (e) => {
-      const subId = chk.getAttribute("data-toggle-ticket-enabled");
+  // ④ E-Ticket Management (unified plain-language maintenance modal + icon pin)
+  container.querySelectorAll("[data-maintain-ticket]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const sub = ctx.subAccountsById[btn.getAttribute("data-maintain-ticket")];
+      if (sub) openSettingsTicketMaintainModal(ctx, sub);
+    });
+  });
+
+  container.querySelectorAll("[data-toggle-ticket-pin]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const subId = btn.getAttribute("data-toggle-ticket-pin");
       const sub = ctx.subAccountsById[subId];
-      if (!sub) return;
-      if (e.target.checked) {
-        openSettingsTicketEnableModal(ctx, sub);
-        return;
-      }
+      if (!sub || !sub.is_enabled) return;
+      const nextPinned = !Boolean(sub.is_pinned);
       await put(ctx.db, "sub_accounts", {
         ...sub,
-        is_enabled: false,
+        is_pinned: nextPinned,
         updated_at: new Date().toISOString(),
       });
       await ctx.reloadState();
       ctx.renderActiveTab();
-      ctx.showToast(`已停用「${sub.name}」`);
-    });
-  });
-
-  container.querySelectorAll("[data-st-adjust-ticket]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const sub = ctx.subAccountsById[btn.getAttribute("data-st-adjust-ticket")];
-      if (sub) openSettingsTicketAdjustModal(ctx, sub);
-    });
-  });
-
-  container.querySelectorAll("[data-pin-ticket]").forEach((chk) => {
-    chk.addEventListener("change", async (e) => {
-      const subId = chk.getAttribute("data-pin-ticket");
-      const sub = ctx.subAccountsById[subId];
-      if (!sub) return;
-      await put(ctx.db, "sub_accounts", {
-        ...sub,
-        is_pinned: e.target.checked,
-        updated_at: new Date().toISOString(),
-      });
-      await ctx.reloadState();
-      ctx.showToast(e.target.checked ? "已釘選至首頁快捷列" : "已取消票證釘選");
+      ctx.showToast(nextPinned ? "已釘選至首頁快捷列" : "已取消票證釘選");
     });
   });
 

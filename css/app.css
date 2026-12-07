@@ -1909,25 +1909,68 @@ input.entry-merchant-input:focus {
 
 .inst-plan-summary {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
+  flex-direction: column;
+  gap: 2px;
   cursor: pointer;
   list-style: none;
 }
 .inst-plan-summary::-webkit-details-marker {
   display: none;
 }
+.inst-plan-summary-row1 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.inst-plan-merchant {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+}
+.inst-plan-summary-row2 {
+  font-size: 11px;
+  color: var(--muted);
+  width: 100%;
+}
 .inst-plan-rem {
   flex-shrink: 0;
   text-align: right;
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 4px;
   font-size: 12px;
   font-weight: 700;
   color: var(--text);
   white-space: nowrap;
+}
+
+/* Phase 2B-3.13 Scoped Settings Controls */
+button.switch-plan-trigger {
+  width: 136px;
+  flex-shrink: 0;
+  justify-content: space-between;
+  text-align: left;
+}
+.card-maint-row2 {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  gap: 8px;
+  align-items: end;
+}
+.modal-act-left {
+  margin-right: auto;
+}
+.ticket-pin-slot {
+  width: 32px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 /* Toast */

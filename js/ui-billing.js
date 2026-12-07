@@ -14,12 +14,6 @@ import {
   getRuleMaxFixedRate,
   sortTicketsByBrandAndName,
 } from "./constants.js";
-import { put } from "./db.js";
-import {
-  buildBalanceAdjustmentBatch,
-  commitLedgerBatch,
-  initializeTicketTracking,
-} from "./ledger.js";
 import {
   computeCardRulesBreakdown,
   computePeriodKey,
@@ -53,97 +47,6 @@ function getCycleOptions(todayIso) {
     );
   }
   return opts;
-}
-
-function openBalanceAdjustModal(ctx, ticket) {
-  const projectedBal = ctx.ledger.subAccountBalances[ticket.sub_account_id];
-  const isUninit =
-    projectedBal === null ||
-    projectedBal === undefined ||
-    ticket.balance_tracking === "uninitialized";
-  const currentNum = isUninit ? 0 : Number(projectedBal);
-
-  ctx.openModal({
-    title: ticket.name,
-    bodyHtml: `
-      <div class="muted" style="margin-bottom:8px;">
-        ${
-          isUninit
-            ? `此票證尚未設定初始餘額。請輸入目前卡片餘額以啟用（新卡請填 0）。`
-            : `目前帳面投影餘額：<strong>NT$ ${ctx.fmtNum(
-                currentNum
-              )}</strong>（將產生 Append-Only 調整分錄）`
-        }
-      </div>
-      <div class="form-row-2">
-        <div class="field">
-          <label for="adj-modal-bal">實際餘額 (TWD，留空視為 0)</label>
-          <input id="adj-modal-bal" name="adj_modal_bal" type="number" min="${
-            isUninit ? "0" : ""
-          }" class="input" value="" placeholder="0" />
-        </div>
-        <div class="field">
-          <label for="adj-modal-note">備註</label>
-          <input id="adj-modal-note" name="adj_modal_note" type="text" class="input" value="手動校正餘額" />
-        </div>
-      </div>
-    `,
-    actions: [
-      { label: "取消", className: "btn", onClick: () => ctx.closeModal() },
-      {
-        label: isUninit ? "啟用追蹤" : "確認校正",
-        className: "btn btn-primary",
-        onClick: async () => {
-          const rawTrim =
-            document.getElementById("adj-modal-bal")?.value?.trim() || "";
-          const actualBal = rawTrim === "" ? 0 : Number(rawTrim);
-          if (!Number.isFinite(actualBal)) {
-            ctx.showToast("請輸入有效的實際餘額");
-            return;
-          }
-          if (isUninit) {
-            if (actualBal < 0) {
-              ctx.showToast("初始實際餘額不可小於 0");
-              return;
-            }
-            const updatedSub = initializeTicketTracking(ticket, "tracked", {
-              initialBalance: actualBal,
-            });
-            await put(ctx.db, "sub_accounts", {
-              ...updatedSub,
-              updated_at: new Date().toISOString(),
-            });
-            ctx.closeModal();
-            await ctx.reloadState();
-            ctx.renderActiveTab();
-            ctx.showToast(
-              `已校正並啟用「${ticket.name}」餘額追蹤（NT$ ${ctx.fmtNum(actualBal)}）`
-            );
-            return;
-          }
-          const note =
-            document.getElementById("adj-modal-note")?.value?.trim() ||
-            "手動校正餘額";
-          const batch = buildBalanceAdjustmentBatch({
-            subAccountId: ticket.sub_account_id,
-            actualBalance: actualBal,
-            currentBalance: currentNum,
-            transactionDate: ctx.todayIso(),
-            note,
-          });
-          await commitLedgerBatch(ctx.db, batch);
-          ctx.closeModal();
-          await ctx.reloadState();
-          ctx.renderActiveTab();
-          ctx.showToast(
-            `已校正餘額（差額 ${batch.delta >= 0 ? "+" : ""}${ctx.fmtNum(
-              batch.delta
-            )} 元）`
-          );
-        },
-      },
-    ],
-  });
 }
 
 function buildTicketAutoTopupCaps(ctx, ticket, anchorDate) {
@@ -646,8 +549,14 @@ export function renderBillingTab(container, ctx) {
       bal === null ||
       bal === undefined ||
       t.balance_tracking === "uninitialized";
-    const subIdAttr = ctx.escapeHtml(t.sub_account_id);
     const autoTopupCaps = buildTicketAutoTopupCaps(ctx, t, anchorDate);
+    const reqCaps = autoTopupCaps.filter((c) => c.regStatus?.required);
+    const topRegBadgeHtml =
+      reqCaps.length > 0
+        ? reqCaps.some((c) => !c.regStatus.eligible)
+          ? '<span class="pill pill-warn">未登錄</span>'
+          : '<span class="pill pill-ok">已登錄</span>'
+        : "";
     return `
       <div class="ticket-status-item">
         <div class="ticket-status-row">
@@ -655,8 +564,7 @@ export function renderBillingTab(container, ctx) {
           <div class="ticket-status-right">
             <span class="${isUninit ? "muted" : ""}" style="${
       isUninit ? "" : "font-weight:700;"
-    }">${isUninit ? "尚未設定" : `NT$ ${ctx.fmtNum(bal)}`}</span>
-            <button type="button" class="btn btn-xs" data-adjust-ticket="${subIdAttr}">校正</button>
+    }">${isUninit ? "尚未設定" : `NT$ ${ctx.fmtNum(bal)}`}</span>${topRegBadgeHtml}
           </div>
         </div>
         ${
@@ -670,21 +578,12 @@ export function renderBillingTab(container, ctx) {
                         : 0;
                     const fillCls = pct >= 95 ? "danger" : pct >= 75 ? "warn" : "";
                     const unit = capItem.params.cap_type === "reward" ? "回饋" : "消費";
-                    const regBadgeHtml = capItem.regStatus?.required
-                      ? `<span class="pill ${
-                          capItem.regStatus.eligible ? "pill-ok" : "pill-warn"
-                        }" style="flex-shrink:0;">${
-                          capItem.regStatus.eligible ? "已登錄" : "未登錄"
-                        }</span>`
-                      : "";
                     return `
                       <div class="cap-row">
                         <div class="cap-row-head">
-                          <span style="min-width:0;display:inline-flex;align-items:center;gap:4px;">
-                            <span class="cap-row-title">${ctx.escapeHtml(
-                              capItem.rule.plan_name
-                            )}</span>${regBadgeHtml}
-                          </span>
+                          <span class="cap-row-title">${ctx.escapeHtml(
+                            capItem.rule.plan_name
+                          )}</span>
                           <span class="cap-row-amt">${ctx.fmtNum(capItem.used)} / ${ctx.fmtNum(
                       capItem.capAmount
                     )} ${unit}</span>
@@ -1101,21 +1000,24 @@ export function renderBillingTab(container, ctx) {
                     const cName = ctx.cardsById[plan.card_id]
                       ? ctx.formatCardWithBank(plan.card_id)
                       : plan.card_id;
+                    const totalAmt = Number(plan.total_amount || 0);
                     return `
                       <details class="reg-group inst-plan-details">
                         <summary class="inst-plan-summary">
-                          <div style="min-width:0;">
-                            <strong>${ctx.escapeHtml(merchantTitle)}</strong>
-                            <div class="muted" style="font-size:11px;">
-                              ${ctx.escapeHtml(cName)} · 已結 ${paidCount}/${plan.periods} 期
-                            </div>
-                          </div>
-                          <span class="inst-plan-rem">
-                            <span>剩餘 ${ctx.escapeHtml(
-                              formatCurrencyAmount(rem, "TWD")
+                          <div class="inst-plan-summary-row1">
+                            <span class="inst-plan-merchant">${ctx.escapeHtml(
+                              merchantTitle
                             )}</span>
-                            <span class="muted">▾</span>
-                          </span>
+                            <span class="inst-plan-rem">
+                              <span>剩 ${ctx.escapeHtml(
+                                formatCurrencyAmount(rem, "TWD")
+                              )} / ${ctx.fmtNum(totalAmt)}</span>
+                              <span class="muted">▾</span>
+                            </span>
+                          </div>
+                          <div class="inst-plan-summary-row2">
+                            ${ctx.escapeHtml(cName)} · 已結 ${paidCount}/${plan.periods} 期
+                          </div>
                         </summary>
                         <div style="margin-top:6px;border-top:1px solid var(--border);padding-top:4px;">
                           ${planEvents
@@ -1302,13 +1204,6 @@ export function renderBillingTab(container, ctx) {
       const key = det.getAttribute("data-bill-acc");
       if (det.open) billingState.openAccordions.add(key);
       else billingState.openAccordions.delete(key);
-    });
-  });
-
-  container.querySelectorAll("[data-adjust-ticket]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const t = ctx.subAccountsById[btn.getAttribute("data-adjust-ticket")];
-      if (t) openBalanceAdjustModal(ctx, t);
     });
   });
 
