@@ -44,8 +44,9 @@ import {
 } from "./schema.js";
 
 const settingsState = {
-  // Strictly only ① and ② open by default; ③~⑨ collapsed
+  // Strictly only ① and ② open by default; ③~⑩ collapsed
   openAccordions: new Set(["switch", "reg"]),
+  auditOpen: false,
   cardMgmtFilter: "all", // "all" | "needs_expiry" | "needs_review"
   cardMgmtSearch: "",
   calYear: "",
@@ -323,52 +324,128 @@ function formatClosedDateText(closedDate) {
   return `${closedDate}停卡`;
 }
 
+function formatLocalDateTime(isoStr) {
+  if (!isoStr) return "--";
+  const d = new Date(isoStr);
+  if (Number.isNaN(d.getTime())) return String(isoStr);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${y}/${m}/${day} ${hh}:${mm}`;
+}
+
+function resolveTentativeBankTag(ctx, item) {
+  const capId = String(item?.cap_group_id || "");
+  if (capId.startsWith("tentative_bank:")) {
+    const bid = capId.slice("tentative_bank:".length);
+    const short = ctx.getBankShortName(bid);
+    if (short) return `${short}歸戶暫定`;
+  }
+  const firstCid = item?.card_ids?.[0];
+  const card = firstCid ? ctx.cardsById[firstCid] : null;
+  if (card?.bank_id) {
+    const short = ctx.getBankShortName(card.bank_id);
+    if (short) return `${short}歸戶暫定`;
+  }
+  return "銀行歸戶暫定";
+}
+
 function renderMigrationReportHtml(ctx, report, importedAt) {
   if (!report) {
-    return `<div class="muted">尚未匯入 <code>seed.json</code>。</div>`;
+    return `<div class="muted" style="font-size:12px;">尚未匯入 <code>seed.json</code>。</div>`;
   }
-  const warnCount = report.data_quality_warnings?.length || 0;
-  const tentativeCount = report.tentative_bank_groups?.length || 0;
+  const warnList = Array.isArray(report.data_quality_warnings)
+    ? report.data_quality_warnings
+    : [];
+  const tentativeList = Array.isArray(report.tentative_bank_groups)
+    ? report.tentative_bank_groups
+    : [];
   // Strictly limit expiry update audit to status === "active" cards
   const activeExpiryCards = Object.values(ctx.cardsById).filter(
     (c) => c && c.status === "active" && c.needs_expiry_update
   );
+  const localTime = formatLocalDateTime(importedAt || report.migrated_at);
+  const hasAnySection =
+    warnList.length > 0 ||
+    tentativeList.length > 0 ||
+    activeExpiryCards.length > 0;
 
   return `
-    <div class="muted" style="margin-bottom:6px;">
-      最近匯入：${ctx.escapeHtml(importedAt || report.migrated_at)}（Schema ${ctx.escapeHtml(
+    <div class="muted" style="font-size:11px;margin-bottom:6px;">
+      最近匯入：${ctx.escapeHtml(localTime)}（Schema ${ctx.escapeHtml(
     report.source_schema_version
   )}）
     </div>
     ${
-      warnCount > 0
-        ? `<ul class="audit-list">${report.data_quality_warnings
-            .map(
-              (w) => `
-          <li class="audit-item danger">
-            <strong>[資料警示] ${ctx.escapeHtml(w.plan_name)}</strong>
-            <div>${ctx.escapeHtml(w.warning)}</div>
-          </li>`
-            )
-            .join("")}</ul>`
+      !hasAnySection
+        ? `<div class="muted" style="font-size:12px;">目前無待處理項目。</div>`
         : ""
     }
-    <ul class="audit-list">
-      <li class="audit-item warn">
-        <strong>per_bank 暫定群組（${tentativeCount} 條）</strong>
-        <div class="muted">${ctx.escapeHtml(
-          (report.tentative_bank_groups || [])
-            .map((g) => `${g.rule_id} -> ${g.cap_group_id}`)
-            .join("、") || "無"
-        )}</div>
-      </li>
-      <li class="audit-item warn">
-        <strong>待更新到期日有效卡（${activeExpiryCards.length} 張）</strong>
-        <div class="muted">${ctx.escapeHtml(
-          activeExpiryCards.map((c) => c.name).join("、") || "無"
-        )}</div>
-      </li>
-    </ul>
+    ${
+      warnList.length > 0
+        ? `<div class="sys-audit-group danger">
+            <div class="sys-audit-group-title">資料警示（${warnList.length} 筆）</div>
+            <div class="sys-audit-rows">
+              ${warnList
+                .map(
+                  (w) => `
+                <div class="sys-audit-row">
+                  <span class="sys-audit-row-main"><strong>${ctx.escapeHtml(
+                    w.plan_name || "資料警示"
+                  )}</strong>：${ctx.escapeHtml(w.warning || "")}</span>
+                </div>`
+                )
+                .join("")}
+            </div>
+          </div>`
+        : ""
+    }
+    ${
+      tentativeList.length > 0
+        ? `<div class="sys-audit-group warn">
+            <div class="sys-audit-group-title">per_bank 暫定群組（${tentativeList.length} 條）</div>
+            <div class="sys-audit-rows">
+              ${tentativeList
+                .map((g) => {
+                  const planTitle =
+                    g.plan_name ||
+                    ctx.rulesById[g.rule_id]?.plan_name ||
+                    "未命名方案";
+                  const tagText = resolveTentativeBankTag(ctx, g);
+                  return `
+                <div class="sys-audit-row">
+                  <span class="sys-audit-row-main">${ctx.escapeHtml(planTitle)}</span>
+                  <span class="pill pill-warn" style="flex-shrink:0;">${ctx.escapeHtml(
+                    tagText
+                  )}</span>
+                </div>`;
+                })
+                .join("")}
+            </div>
+          </div>`
+        : ""
+    }
+    ${
+      activeExpiryCards.length > 0
+        ? `<div class="sys-audit-group warn">
+            <div class="sys-audit-group-title">待更新到期日有效卡（${activeExpiryCards.length} 張）</div>
+            <div class="sys-audit-rows">
+              ${activeExpiryCards
+                .map(
+                  (c) => `
+                <div class="sys-audit-row">
+                  <span class="sys-audit-row-main">${ctx.escapeHtml(
+                    ctx.formatCardWithBank(c.card_id)
+                  )}</span>
+                </div>`
+                )
+                .join("")}
+            </div>
+          </div>`
+        : ""
+    }
   `;
 }
 
@@ -3700,43 +3777,55 @@ export function renderSettingsTab(container, ctx) {
     <!-- ⑩ 匯入／備份與系統資訊（預設收合） -->
     <details class="accordion card" data-acc="backup_sys" ${isAccOpen("backup_sys")}>
       <summary class="acc-summary">
-        <span>⑩ 匯入／備份與系統資訊（DB v${ctx.db?.version || "--"}）</span>
+        <span>⑩ 匯入／備份與系統資訊</span>
       </summary>
       <div class="acc-body">
         ${renderSafeSection(ctx, "⑩ 匯入／備份與系統資訊", () => `
         <div class="sys-summary-bar">
-          <div>銀行 ${counts.banks ?? 0}｜卡片 ${counts.cards ?? 0}｜規則 ${
-    counts.rules ?? 0
-  }｜票證與帳戶 ${counts.sub_accounts ?? 0}｜交易 ${
-    counts.transactions ?? 0
-  }｜分期 ${counts.installment_plans ?? 0}</div>
-          <div>App v${ctx.escapeHtml(APP_VERSION)}｜DB v${
-    ctx.db?.version || "--"
-  }｜${ctx.isOnline ? "在線" : "離線"}｜啟動 ${ctx.bootMs} ms｜登錄 ${
-    counts.rule_registrations ?? 0
-  }｜${isFirebaseConfigured() ? "Firebase 已設" : "純本機離線"}</div>
+          <div class="sys-stats-chips">
+            <span class="sys-stat-chip">銀行 <strong>${counts.banks ?? 0}</strong></span>
+            <span class="sys-stat-chip">卡片 <strong>${counts.cards ?? 0}</strong></span>
+            <span class="sys-stat-chip">規則 <strong>${counts.rules ?? 0}</strong></span>
+            <span class="sys-stat-chip">票證與帳戶 <strong>${counts.sub_accounts ?? 0}</strong></span>
+            <span class="sys-stat-chip">交易 <strong>${counts.transactions ?? 0}</strong></span>
+            <span class="sys-stat-chip">分期 <strong>${counts.installment_plans ?? 0}</strong></span>
+            <span class="sys-stat-chip">登錄 <strong>${counts.rule_registrations ?? 0}</strong></span>
+          </div>
+          <div class="sys-runtime-meta">
+            <span class="sys-meta-item">App v${ctx.escapeHtml(APP_VERSION)}</span>
+            <span class="sys-meta-item">DB v${ctx.db?.version || "--"}</span>
+            <span class="sys-meta-item">${ctx.isOnline ? "在線" : "離線"}</span>
+            <span class="sys-meta-item">啟動 ${ctx.bootMs} ms</span>
+            <span class="sys-meta-item">${isFirebaseConfigured() ? "Firebase 已設" : "純本機離線"}</span>
+          </div>
         </div>
 
-        <div class="btn-row-right" style="margin-top:8px;">
-          <label class="btn btn-primary btn-sm" for="input-seed-file">匯入本機 seed.json</label>
-          <input class="file-input-hidden" type="file" id="input-seed-file" name="input_seed_file" accept=".json,application/json" />
-          <button type="button" class="btn btn-sm" id="btn-export-json">匯出完整 JSON 備份</button>
-          <label class="btn btn-sm" for="input-restore-file">從 JSON 備份還原</label>
-          <input class="file-input-hidden" type="file" id="input-restore-file" name="input_restore_file" accept=".json,application/json" />
-        </div>
-        <div class="btn-row-right" style="margin-top:6px;">
-          ${["banks", "cards", "rules", "sub_accounts", "transactions"]
-            .map(
-              (s) =>
-                `<button type="button" class="btn btn-xs" data-csv-store="${s}">匯出 ${s}.csv</button>`
-            )
-            .join("")}
+        <input class="file-input-hidden" type="file" id="input-restore-file" name="input_restore_file" accept=".json,application/json" />
+        <input class="file-input-hidden" type="file" id="input-seed-file" name="input_seed_file" accept=".json,application/json" />
+        <div class="sys-action-grid">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-export-json">匯出 JSON 備份</button>
+          <label class="btn btn-sm" for="input-restore-file">從 JSON 還原</label>
+          <button type="button" class="btn btn-sm" id="btn-export-csv">匯出 CSV ▾</button>
+          <label class="btn btn-sm" for="input-seed-file">匯入 seed.json</label>
         </div>
 
-        <div class="section-title" style="border-top:1px solid var(--border);padding-top:8px;">
-          <span>Seed 遷移稽核（${reviewCount} 待複核 / ${warnCount} 警示）</span>
-        </div>
-        ${renderMigrationReportHtml(ctx, report, importedAt)}
+        <details class="sys-audit-details" id="sys-audit-details" ${
+          settingsState.auditOpen ? "open" : ""
+        }>
+          <summary class="sys-audit-summary">
+            <span>${
+              report
+                ? `Seed 遷移稽核 · ${reviewCount} 待複核 / ${warnCount} 警示`
+                : "Seed 遷移稽核 · 尚未匯入"
+            }</span>
+            <span class="sys-audit-arrow" aria-hidden="true">${
+              settingsState.auditOpen ? "▾" : "▸"
+            }</span>
+          </summary>
+          <div class="sys-audit-body">
+            ${renderMigrationReportHtml(ctx, report, importedAt)}
+          </div>
+        </details>
         `)}
       </div>
     </details>
@@ -4328,17 +4417,32 @@ export function renderSettingsTab(container, ctx) {
       }
     });
 
-  container.querySelectorAll("[data-csv-store]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const storeName = btn.getAttribute("data-csv-store");
-      try {
-        const rows = await getAll(ctx.db, storeName);
-        const csv = toCsv(rows, CSV_COLUMNS[storeName]);
-        ctx.downloadBlob(`${storeName}.csv`, csv, "text/csv;charset=utf-8");
-        ctx.showToast(`已匯出 ${storeName}.csv（${rows.length} 筆）`);
-      } catch (err) {
-        ctx.showToast(`CSV 匯出失敗：${err.message}`);
-      }
+  const auditDet = container.querySelector("#sys-audit-details");
+  auditDet?.addEventListener("toggle", () => {
+    settingsState.auditOpen = Boolean(auditDet.open);
+    const arrowEl = auditDet.querySelector(".sys-audit-arrow");
+    if (arrowEl) arrowEl.textContent = settingsState.auditOpen ? "▾" : "▸";
+  });
+
+  container.querySelector("#btn-export-csv")?.addEventListener("click", () => {
+    const csvStores = ["banks", "cards", "rules", "sub_accounts", "transactions"];
+    ctx.openPickerModal({
+      title: "匯出 CSV 資料表",
+      options: csvStores.map((s) => ({
+        value: s,
+        label: STORE_LABELS[s] || s,
+        sublabel: `${s}.csv`,
+      })),
+      onSelect: async (storeName) => {
+        try {
+          const rows = await getAll(ctx.db, storeName);
+          const csv = toCsv(rows, CSV_COLUMNS[storeName]);
+          ctx.downloadBlob(`${storeName}.csv`, csv, "text/csv;charset=utf-8");
+          ctx.showToast(`已匯出 ${storeName}.csv（${rows.length} 筆）`);
+        } catch (err) {
+          ctx.showToast(`CSV 匯出失敗：${err.message}`);
+        }
+      },
     });
   });
 }

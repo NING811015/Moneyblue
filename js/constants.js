@@ -1,7 +1,7 @@
 /**
  * Domain constants & standard region mappings for Moneyblue PWA (Phase 2B-3.6, Schema 4.1).
  */
-export const APP_VERSION = "2B-3.17.0";
+export const APP_VERSION = "2B-3.18.0";
 
 export const TX_CATEGORY_MAJOR_ORDER = Object.freeze([
   "日常",
