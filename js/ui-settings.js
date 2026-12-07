@@ -12,6 +12,7 @@ import {
 import {
   applyValidatedPatch,
   bulkPut,
+  deleteById,
   exportFullBackup,
   getAll,
   importMigratedSeed,
@@ -572,11 +573,14 @@ function renderRegistrationBoard(ctx) {
             <div class="reg-3line-act">${ctx.escapeHtml(item.actionTitle)}</div>
             <div class="reg-3line-meta">${ctx.escapeHtml(item.metaText)}</div>
           </div>
-          <button type="button" class="btn btn-xs ${
-            done ? "btn-soft" : "btn-primary"
-          }" data-monthly-cond-btn="${ctx.escapeHtml(item.condId)}">${
-        done ? "已完成 ✓" : "完成"
-      }</button>
+          <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+            <span class="pill ${done ? "pill-ok" : "pill-warn"}">${
+        done ? "已達成" : "未達成"
+      }</span>
+            <button type="button" class="btn btn-xs" data-monthly-cond-btn="${ctx.escapeHtml(
+              item.condId
+            )}" aria-label="維護 ${ctx.escapeHtml(item.actionTitle)}">✏️</button>
+          </div>
         </div>`;
       continue;
     }
@@ -604,26 +608,402 @@ function renderRegistrationBoard(ctx) {
           <div class="reg-3line-act">${ctx.escapeHtml(rule.plan_name)}</div>
           <div class="reg-3line-meta">${ctx.escapeHtml(metaParts.join(" · "))}</div>
         </div>
-        <button type="button" class="btn btn-xs ${
-          done ? "btn-soft" : "btn-primary"
-        }" data-board-reg-rule="${ctx.escapeHtml(
-      rule.rule_id
-    )}" data-board-reg-card="${ctx.escapeHtml(targetCard.card_id)}" ${
-      blocked ? "disabled" : ""
-    }>
-          ${
-            done
-              ? "已完成 ✓"
-              : status.occupiedByOtherCard
-              ? "已佔用"
-              : status.limitReached
-              ? "已額滿"
-              : "完成"
-          }
-        </button>
+        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+          <span class="pill ${done ? "pill-ok" : "pill-warn"}">${
+      done ? "已登錄" : "未登錄"
+    }</span>
+          <button type="button" class="btn btn-xs" data-board-reg-rule="${ctx.escapeHtml(
+            rule.rule_id
+          )}" data-board-reg-card="${ctx.escapeHtml(
+      targetCard.card_id
+    )}" aria-label="維護 ${ctx.escapeHtml(rule.plan_name)}">✏️</button>
+        </div>
       </div>`;
   }
   return html;
+}
+
+function buildRulePeriodSlots(cycle, effectiveFrom, effectiveUntil, card, bank, todayIso) {
+  const curYear = Number(String(todayIso || "2026-01-01").slice(0, 4));
+  const fromStr = effectiveFrom || `${curYear}-01-01`;
+  const untilStr = effectiveUntil || `${curYear}-12-31`;
+  const startY = Number(fromStr.slice(0, 4)) || curYear;
+  const startM = Number(fromStr.slice(5, 7)) || 1;
+  const endY = Number(untilStr.slice(0, 4)) || curYear;
+  const endM = Number(untilStr.slice(5, 7)) || 12;
+  const opts = {
+    effectiveFrom: effectiveFrom || null,
+    effectiveUntil: effectiveUntil || null,
+  };
+
+  if (cycle === "campaign" || cycle === "once") {
+    const key = computePeriodKey(cycle, fromStr, card, bank, opts);
+    return [
+      {
+        key,
+        year: startY,
+        label:
+          cycle === "once"
+            ? "單次登錄"
+            : effectiveFrom && effectiveUntil
+            ? `全期 (${effectiveFrom.slice(5)}~${effectiveUntil.slice(5)})`
+            : "全期登錄",
+      },
+    ];
+  }
+
+  if (cycle === "year") {
+    const slots = [];
+    for (let y = startY; y <= endY; y++) {
+      const key = computePeriodKey("year", `${y}-01-01`, card, bank, opts);
+      slots.push({ key, year: y, label: `${y}年` });
+    }
+    return slots;
+  }
+
+  const seen = new Set();
+  const slots = [];
+  let y = startY;
+  let m = startM;
+  while (y < endY || (y === endY && m <= endM)) {
+    const anchor = `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-15`;
+    const key = computePeriodKey(cycle, anchor, card, bank, opts);
+    if (!seen.has(key)) {
+      seen.add(key);
+      const slotYear = Number(String(key).slice(0, 4)) || y;
+      let label = key;
+      if (cycle === "calendar_month" || cycle === "billing_month") {
+        label = startY === endY ? `${Number(String(key).slice(5, 7))}月` : key;
+      }
+      slots.push({ key, year: slotYear, label });
+    }
+    m += 1;
+    if (m > 12) {
+      m = 1;
+      y += 1;
+    }
+  }
+  return slots;
+}
+
+function openRegPeriodModal(ctx, rule, targetCard) {
+  const today = ctx.todayIso();
+  const bank = ctx.banksById[targetCard.bank_id] || null;
+  const cycle = rule.registration?.cycle || "calendar_month";
+  const scope =
+    rule.category === "auto_topup"
+      ? "per_card"
+      : rule.registration?.scope || "per_card";
+  const maxPerYear = rule.registration?.max_success_per_year ?? null;
+  const slots = buildRulePeriodSlots(
+    cycle,
+    rule.effective_from,
+    rule.effective_until,
+    targetCard,
+    bank,
+    today
+  );
+
+  const matchesScope = (rec) => {
+    if (!rec || rec.status !== "registered" || rec.rule_id !== rule.rule_id) {
+      return false;
+    }
+    if (scope === "per_card") return rec.card_id === targetCard.card_id;
+    if (scope === "per_bank") {
+      const recBankId =
+        rec.bank_id ?? ctx.cardsById[rec.card_id]?.bank_id ?? null;
+      return recBankId === targetCard.bank_id;
+    }
+    if (scope === "per_user") return true;
+    return rec.card_id === targetCard.card_id;
+  };
+
+  const allRegs = ctx.rawStores.rule_registrations || [];
+  const scopedRegs = allRegs.filter(matchesScope);
+  const initialChecked = new Set(scopedRegs.map((r) => r.period_key));
+  const draftChecked = new Set(initialChecked);
+
+  const cycleLabel = getRegistrationCycleLabel(cycle);
+  const scopeLabel =
+    scope === "per_bank"
+      ? "同銀行共用"
+      : scope === "per_user"
+      ? "歸戶共用"
+      : "各卡獨立";
+  const rangeText =
+    rule.effective_from || rule.effective_until
+      ? `${rule.effective_from || "不限"} ~ ${rule.effective_until || "不限"}`
+      : "常駐（顯示當年度）";
+
+  const cardLabel =
+    scope === "per_card"
+      ? ctx.formatCardWithBank(targetCard.card_id)
+      : resolveMergedSeriesCardLabel(
+          ctx,
+          (rule.card_ids || [])
+            .map((cid) => ctx.cardsById[cid])
+            .filter((c) => c && c.status === "active")
+        ) || ctx.formatCardWithBank(targetCard.card_id);
+
+  ctx.openModal({
+    title: `活動登錄維護`,
+    bodyHtml: `
+      <div style="margin-bottom:8px;">
+        <div style="font-weight:700;font-size:13px;">${ctx.escapeHtml(cardLabel)}</div>
+        <div style="font-weight:700;color:var(--accent-hover);margin-top:2px;">${ctx.escapeHtml(
+          rule.plan_name
+        )}</div>
+        <div class="muted" style="margin-top:4px;">
+          檔期：${ctx.escapeHtml(rangeText)} · ${ctx.escapeHtml(cycleLabel)} · ${ctx.escapeHtml(
+      scopeLabel
+    )}${maxPerYear !== null ? ` · 年度上限 ${maxPerYear} 次` : ""}
+        </div>
+        ${
+          rule.registration?.note
+            ? `<div class="muted" style="margin-top:4px;">${ctx.escapeHtml(
+                rule.registration.note
+              )}</div>`
+            : ""
+        }
+        ${
+          rule.condition_summary
+            ? `<div class="muted" style="margin-top:3px;">${ctx.escapeHtml(
+                rule.condition_summary
+              )}</div>`
+            : ""
+        }
+      </div>
+      <div class="section-title" style="margin-top:6px;">
+        <span>檔期登錄勾選</span>
+        <span class="muted" id="reg-modal-count-summary"></span>
+      </div>
+      <div class="reg-period-grid" id="reg-period-grid">
+        ${slots
+          .map((s) => {
+            const checked = draftChecked.has(s.key);
+            return `
+              <label class="reg-period-item ${checked ? "is-checked" : ""}" data-reg-slot-wrap="${ctx.escapeHtml(
+              s.key
+            )}">
+                <input type="checkbox" data-reg-slot="${ctx.escapeHtml(
+                  s.key
+                )}" data-reg-year="${s.year}" ${checked ? "checked" : ""} />
+                <span>${ctx.escapeHtml(s.label)}</span>
+              </label>`;
+          })
+          .join("")}
+      </div>
+    `,
+    actions: [
+      { label: "取消", className: "btn", onClick: () => ctx.closeModal() },
+      {
+        label: "儲存",
+        className: "btn btn-primary",
+        onClick: async () => {
+          const nowIso = new Date().toISOString();
+          for (const slot of slots) {
+            const wasChecked = initialChecked.has(slot.key);
+            const nowChecked = draftChecked.has(slot.key);
+            if (nowChecked && !wasChecked) {
+              const regId = `${rule.rule_id}__${targetCard.card_id}__${slot.key}`;
+              await put(ctx.db, "rule_registrations", {
+                reg_id: regId,
+                rule_id: rule.rule_id,
+                card_id: targetCard.card_id,
+                bank_id: targetCard.bank_id,
+                period_key: slot.key,
+                year: slot.year,
+                status: "registered",
+                updated_at: nowIso,
+              });
+            } else if (!nowChecked && wasChecked) {
+              const toDelete = scopedRegs.filter(
+                (r) => r.period_key === slot.key
+              );
+              for (const rec of toDelete) {
+                await deleteById(ctx.db, "rule_registrations", rec.reg_id);
+              }
+            }
+          }
+          if (
+            Array.isArray(ctx.knownRegRuleIds) &&
+            !ctx.knownRegRuleIds.includes(rule.rule_id)
+          ) {
+            await setAppState(ctx.db, "known_reg_rule_ids", [
+              ...ctx.knownRegRuleIds,
+              rule.rule_id,
+            ]);
+          }
+          ctx.closeModal();
+          await ctx.reloadState();
+          ctx.renderActiveTab();
+          ctx.showToast(`已儲存「${rule.plan_name}」登錄進度`);
+        },
+      },
+    ],
+    onMount: (bodyEl) => {
+      const syncLocks = () => {
+        const countByYear = {};
+        for (const s of slots) {
+          if (draftChecked.has(s.key)) {
+            countByYear[s.year] = (countByYear[s.year] || 0) + 1;
+          }
+        }
+        // Also include any checked records outside visible slots in the same year
+        for (const rec of scopedRegs) {
+          if (
+            !slots.some((s) => s.key === rec.period_key) &&
+            initialChecked.has(rec.period_key)
+          ) {
+            const yr = Number(rec.year);
+            if (yr) countByYear[yr] = (countByYear[yr] || 0) + 1;
+          }
+        }
+
+        bodyEl.querySelectorAll("[data-reg-slot]").forEach((cb) => {
+          const key = cb.getAttribute("data-reg-slot");
+          const yr = Number(cb.getAttribute("data-reg-year"));
+          const checked = draftChecked.has(key);
+          const yrCount = countByYear[yr] || 0;
+          const locked = !checked && maxPerYear !== null && yrCount >= maxPerYear;
+          cb.checked = checked;
+          cb.disabled = locked;
+          const wrap = cb.closest?.(".reg-period-item");
+          wrap?.classList?.toggle("is-checked", checked);
+          wrap?.classList?.toggle("is-disabled", locked);
+        });
+
+        const sumEl = bodyEl.querySelector("#reg-modal-count-summary");
+        if (sumEl) {
+          const years = Array.from(new Set(slots.map((s) => s.year)));
+          sumEl.textContent = years
+            .map((yr) =>
+              maxPerYear !== null
+                ? `${yr}年 ${countByYear[yr] || 0}/${maxPerYear}`
+                : `${yr}年 ${countByYear[yr] || 0} 期`
+            )
+            .join(" · ");
+        }
+      };
+
+      bodyEl.querySelectorAll("[data-reg-slot]").forEach((cb) => {
+        cb.addEventListener("change", () => {
+          const key = cb.getAttribute("data-reg-slot");
+          if (cb.checked) draftChecked.add(key);
+          else draftChecked.delete(key);
+          syncLocks();
+        });
+      });
+
+      syncLocks();
+    },
+  });
+}
+
+function openMonthlyCondPeriodModal(ctx, condId) {
+  const today = ctx.todayIso();
+  const matchingRules = Object.values(ctx.rulesById).filter(
+    (r) => r && r.status !== "inactive" && r.monthly_condition?.id === condId
+  );
+  const label = matchingRules[0]?.monthly_condition?.label || condId;
+  const fromDates = matchingRules
+    .map((r) => r.effective_from)
+    .filter(Boolean)
+    .sort();
+  const untilDates = matchingRules
+    .map((r) => r.effective_until)
+    .filter(Boolean)
+    .sort();
+  const effectiveFrom = fromDates[0] || null;
+  const effectiveUntil = untilDates[untilDates.length - 1] || null;
+
+  const slots = buildRulePeriodSlots(
+    "calendar_month",
+    effectiveFrom,
+    effectiveUntil,
+    null,
+    null,
+    today
+  );
+  const condMap = ctx.appState.monthly_conditions || {};
+  const draftChecked = new Set(
+    slots.filter((s) => Boolean(condMap[`${condId}:${s.key}`])).map((s) => s.key)
+  );
+  const cardNames = Array.from(
+    new Set(
+      matchingRules.flatMap((r) =>
+        (r.card_ids || [])
+          .filter((cid) => ctx.cardsById[cid]?.status === "active")
+          .map((cid) => ctx.formatCardWithBank(cid))
+      )
+    )
+  ).join(" / ");
+
+  ctx.openModal({
+    title: "待辦條件維護",
+    bodyHtml: `
+      <div style="margin-bottom:8px;">
+        <div style="font-weight:700;font-size:13px;">${ctx.escapeHtml(cardNames)}</div>
+        <div style="font-weight:700;color:var(--accent-hover);margin-top:2px;">${ctx.escapeHtml(
+          label
+        )}</div>
+        <div class="muted" style="margin-top:4px;">
+          涵蓋 ${matchingRules.length} 條加碼規則 · 檔期 ${ctx.escapeHtml(
+      effectiveFrom || "不限"
+    )} ~ ${ctx.escapeHtml(effectiveUntil || "不限")}
+        </div>
+      </div>
+      <div class="section-title" style="margin-top:6px;">
+        <span>各月達成狀態</span>
+        <span class="muted">勾選代表已達成</span>
+      </div>
+      <div class="reg-period-grid">
+        ${slots
+          .map((s) => {
+            const checked = draftChecked.has(s.key);
+            return `
+              <label class="reg-period-item ${checked ? "is-checked" : ""}">
+                <input type="checkbox" data-mc-slot="${ctx.escapeHtml(
+                  s.key
+                )}" ${checked ? "checked" : ""} />
+                <span>${ctx.escapeHtml(s.label)}</span>
+              </label>`;
+          })
+          .join("")}
+      </div>
+    `,
+    actions: [
+      { label: "取消", className: "btn", onClick: () => ctx.closeModal() },
+      {
+        label: "儲存",
+        className: "btn btn-primary",
+        onClick: async () => {
+          const nextMap = { ...(ctx.appState.monthly_conditions || {}) };
+          for (const slot of slots) {
+            nextMap[`${condId}:${slot.key}`] = draftChecked.has(slot.key);
+          }
+          await setAppState(ctx.db, "monthly_conditions", nextMap);
+          ctx.closeModal();
+          await ctx.reloadState();
+          ctx.renderActiveTab();
+          ctx.showToast(`已儲存「${label}」達成狀態`);
+        },
+      },
+    ],
+    onMount: (bodyEl) => {
+      bodyEl.querySelectorAll("[data-mc-slot]").forEach((cb) => {
+        cb.addEventListener("change", () => {
+          const key = cb.getAttribute("data-mc-slot");
+          if (cb.checked) draftChecked.add(key);
+          else draftChecked.delete(key);
+          cb.closest?.(".reg-period-item")?.classList?.toggle(
+            "is-checked",
+            cb.checked
+          );
+        });
+      });
+    },
+  });
 }
 
 function getSwitchGroupMeta(ctx, grp) {
@@ -881,9 +1261,7 @@ function openSettingsTicketMaintainModal(ctx, ticket) {
     title: `電子票證維護：${ticket.name}`,
     bodyHtml: `
       <div class="muted" style="margin-bottom:8px;">
-        目前帳面餘額：<strong>NT$ ${ctx.fmtNum(
-          currentNum
-        )}</strong>。輸入實際餘額即可同步更新（留空視為 0）。
+        目前帳面餘額：<strong>NT$ ${ctx.fmtNum(currentNum)}</strong>
       </div>
       <div class="form-row-2">
         <div class="field">
@@ -896,6 +1274,17 @@ function openSettingsTicketMaintainModal(ctx, ticket) {
         </div>
       </div>
     `,
+    onMount: (bodyEl) => {
+      const balInput = bodyEl.querySelector("#tm-bal");
+      const saveBtn = document.querySelector("#modal-actions .btn-primary");
+      const syncSaveDisabled = () => {
+        if (saveBtn) {
+          saveBtn.disabled = (balInput?.value?.trim() || "") === "";
+        }
+      };
+      balInput?.addEventListener("input", syncSaveDisabled);
+      syncSaveDisabled();
+    },
     actions: [
       {
         label: "停用此票證",
@@ -920,7 +1309,11 @@ function openSettingsTicketMaintainModal(ctx, ticket) {
         onClick: async () => {
           const rawTrim =
             document.getElementById("tm-bal")?.value?.trim() || "";
-          const actualBal = rawTrim === "" ? 0 : Number(rawTrim);
+          if (rawTrim === "") {
+            ctx.showToast("請輸入更新後的實際餘額（欲歸零請輸入 0）");
+            return;
+          }
+          const actualBal = Number(rawTrim);
           if (!Number.isFinite(actualBal)) {
             ctx.showToast("請輸入有效的實際餘額");
             return;
@@ -1328,7 +1721,7 @@ function openAddCardModal(ctx) {
     String(a.bank_code || "").localeCompare(String(b.bank_code || ""))
   );
   if (banksList.length === 0) {
-    ctx.showToast("請先匯入或新增銀行");
+    ctx.showToast("請先至「⑦ 銀行管理」新增銀行");
     return;
   }
   let selBankId = banksList[0]?.bank_id || "";
@@ -1348,12 +1741,47 @@ function openAddCardModal(ctx) {
     label: n,
   }));
 
+  const renderBankInheritHtml = (bankId, cardType) => {
+    const bank = ctx.banksById[bankId] || null;
+    if (!bank) {
+      return `<div class="muted">請先選擇所屬銀行（若無該銀行請先至「⑦ 銀行管理」新增）。</div>`;
+    }
+    if (cardType === "debit") {
+      return `
+        <div class="bank-inherit-row"><span class="muted">結帳日</span><strong>每月 ${
+          bank.default_statement_day ?? 31
+        } 日</strong></div>
+        <div class="bank-inherit-row"><span class="muted">繳款截止日</span><strong>即時扣款（無繳款日）</strong></div>
+        <div class="bank-inherit-row"><span class="muted">共用信用額度</span><strong>免額度檢核</strong></div>
+      `;
+    }
+    const missingDates = !bank.default_statement_day || !bank.default_due_day;
+    return `
+      <div class="bank-inherit-row"><span class="muted">結帳日</span><strong>${
+        bank.default_statement_day ? `每月 ${bank.default_statement_day} 日` : "未設定"
+      }</strong></div>
+      <div class="bank-inherit-row"><span class="muted">繳款截止日</span><strong>${
+        bank.default_due_day ? `每月 ${bank.default_due_day} 日` : "未設定"
+      }</strong></div>
+      <div class="bank-inherit-row"><span class="muted">共用信用額度</span><strong>${
+        bank.credit_limit !== null && bank.credit_limit !== undefined
+          ? `NT$ ${ctx.fmtNum(bank.credit_limit)}`
+          : "未設定"
+      }</strong></div>
+      ${
+        missingDates
+          ? `<div style="color:var(--danger);font-size:11px;margin-top:2px;">此銀行尚未設定結帳日或繳款日，請先至「⑦ 銀行管理」補齊後再新增信用卡。</div>`
+          : ""
+      }
+    `;
+  };
+
   ctx.openModal({
     title: "新增卡片",
     bodyHtml: `
       <div class="form-row-2">
         <div class="field">
-          <span class="field-label">所屬銀行</span>
+          <span class="field-label">所屬銀行 *</span>
           <button type="button" id="btn-ac-bank" class="picker-trigger picker-trigger-sm">
             <span>${ctx.escapeHtml(banksList[0]?.name || "請選擇銀行")}</span>
             <span class="picker-caret">▾</span>
@@ -1378,14 +1806,6 @@ function openAddCardModal(ctx) {
           </button>
         </div>
         <div class="field">
-          <label for="ac-stmt">結帳日 (1-31)</label>
-          <input id="ac-stmt" name="ac_stmt" type="number" min="1" max="31" class="input input-sm" />
-        </div>
-        <div class="field">
-          <label for="ac-due">繳款截止日 (1-31)</label>
-          <input id="ac-due" name="ac_due" type="number" min="1" max="31" class="input input-sm" />
-        </div>
-        <div class="field">
           <label for="ac-exp">到期日 (YYYY-MM-DD)</label>
           <input id="ac-exp" name="ac_exp" type="date" class="input input-sm" />
         </div>
@@ -1395,6 +1815,9 @@ function openAddCardModal(ctx) {
             <span>海外刷退退回 1.5% 手續費</span>
           </label>
         </div>
+      </div>
+      <div class="bank-inherit-box" id="ac-bank-inherit">
+        ${renderBankInheritHtml(selBankId, selType)}
       </div>
     `,
     actions: [
@@ -1409,21 +1832,32 @@ function openAddCardModal(ctx) {
             ctx.showToast("請選擇銀行並輸入卡片名稱");
             return;
           }
-          const stmtRaw = document.getElementById("ac-stmt")?.value?.trim();
-          const dueRaw = document.getElementById("ac-due")?.value?.trim();
-          const expRaw = document.getElementById("ac-exp")?.value?.trim() || null;
           const bank = ctx.banksById[bankId] || null;
+          if (!bank) {
+            ctx.showToast("找不到所屬銀行，請先至「⑦ 銀行管理」新增");
+            return;
+          }
+          const cardType = selType || "credit";
+          if (
+            cardType === "credit" &&
+            (!bank.default_statement_day || !bank.default_due_day)
+          ) {
+            ctx.showToast("此銀行尚未設定結帳日或繳款日，請先至「⑦ 銀行管理」補齊");
+            return;
+          }
+          const expRaw = document.getElementById("ac-exp")?.value?.trim() || null;
           const newCard = {
             card_id: generateId("card"),
             bank_id: bankId,
             name,
-            card_type: selType || "credit",
+            card_type: cardType,
             network: selNetwork || "VISA",
-            statement_day: stmtRaw
-              ? Number(stmtRaw)
-              : bank?.default_statement_day ?? null,
-            due_day: dueRaw ? Number(dueRaw) : bank?.default_due_day ?? null,
-            fx_fee_rate: 0.015,
+            statement_day:
+              cardType === "debit"
+                ? bank.default_statement_day ?? 31
+                : bank.default_statement_day,
+            due_day: cardType === "debit" ? null : bank.default_due_day,
+            fx_fee_rate: 1.5,
             fx_fee_waived_currencies: [],
             fx_refund_fee_back: Boolean(
               document.getElementById("ac-fx-back")?.checked
@@ -1447,6 +1881,10 @@ function openAddCardModal(ctx) {
       },
     ],
     onMount: (bodyEl) => {
+      const refreshInherit = () => {
+        const box = bodyEl.querySelector("#ac-bank-inherit");
+        if (box) box.innerHTML = renderBankInheritHtml(selBankId, selType);
+      };
       const wirePicker = (btnId, title, options, getVal, setVal) => {
         const btn = bodyEl.querySelector(btnId);
         btn?.addEventListener("click", () => {
@@ -1458,6 +1896,7 @@ function openAddCardModal(ctx) {
               setVal(val);
               const span = btn.querySelector("span");
               if (span) span.textContent = opt?.label || val;
+              refreshInherit();
             },
           });
         });
@@ -2083,6 +2522,18 @@ function openBankEditModal(ctx, bank, vipOpts = []) {
             bank.credit_limit ?? ""
           }" />
         </div>
+        <div class="field">
+          <label for="be-stmt">預設結帳日 (1-31)</label>
+          <input id="be-stmt" name="be_stmt" type="number" min="1" max="31" class="input input-sm" value="${
+            bank.default_statement_day ?? ""
+          }" />
+        </div>
+        <div class="field">
+          <label for="be-due">預設繳款日 (1-31)</label>
+          <input id="be-due" name="be_due" type="number" min="1" max="31" class="input input-sm" value="${
+            bank.default_due_day ?? ""
+          }" />
+        </div>
       </div>
       ${
         vipOpts.length > 0
@@ -2110,6 +2561,8 @@ function openBankEditModal(ctx, bank, vipOpts = []) {
           const shortRaw =
             document.getElementById("be-short")?.value?.trim() || null;
           const limRaw = document.getElementById("be-limit")?.value?.trim() || "";
+          const stmtRaw = document.getElementById("be-stmt")?.value?.trim() || "";
+          const dueRaw = document.getElementById("be-due")?.value?.trim() || "";
           const vipRaw =
             vipOpts.length > 0
               ? selVip || null
@@ -2119,14 +2572,60 @@ function openBankEditModal(ctx, bank, vipOpts = []) {
             ctx.showToast("信用額度格式無效");
             return;
           }
+          const stmtDay = stmtRaw === "" ? null : Number(stmtRaw);
+          const dueDay = dueRaw === "" ? null : Number(dueRaw);
+          if (
+            (stmtDay !== null && (!Number.isInteger(stmtDay) || stmtDay < 1 || stmtDay > 31)) ||
+            (dueDay !== null && (!Number.isInteger(dueDay) || dueDay < 1 || dueDay > 31))
+          ) {
+            ctx.showToast("結帳日與繳款日須為 1~31 之整數");
+            return;
+          }
+          const activeCreditCards = Object.values(ctx.cardsById).filter(
+            (c) =>
+              c &&
+              c.bank_id === bank.bank_id &&
+              c.status === "active" &&
+              c.card_type === "credit"
+          );
+          if (activeCreditCards.length > 0 && (stmtDay === null || dueDay === null)) {
+            ctx.showToast("此銀行尚有有效信用卡，結帳日與繳款日不可留空");
+            return;
+          }
+          const nowIso = new Date().toISOString();
           await put(ctx.db, "banks", {
             ...bank,
             short_name: shortRaw || bank.short_name || null,
             credit_limit: creditLimit,
+            default_statement_day: stmtDay,
+            default_due_day: dueDay,
             vip_tier: vipRaw,
+            source: "manual",
             revision: (bank.revision || 1) + 1,
-            updated_at: new Date().toISOString(),
+            updated_at: nowIso,
           });
+          if (
+            stmtDay !== bank.default_statement_day ||
+            dueDay !== bank.default_due_day
+          ) {
+            const allCreditCards = Object.values(ctx.cardsById).filter(
+              (c) => c && c.bank_id === bank.bank_id && c.card_type === "credit"
+            );
+            if (allCreditCards.length > 0) {
+              await bulkPut(
+                ctx.db,
+                "cards",
+                allCreditCards.map((c) => ({
+                  ...c,
+                  statement_day: stmtDay,
+                  due_day: dueDay,
+                  source: "manual",
+                  revision: (c.revision || 1) + 1,
+                  updated_at: nowIso,
+                }))
+              );
+            }
+          }
           ctx.closeModal();
           await ctx.reloadState();
           ctx.renderActiveTab();
@@ -2776,13 +3275,13 @@ export function renderSettingsTab(container, ctx) {
     });
   });
 
-  // ① Registration Board & Monthly Conditions
+  // ① Registration Board & Monthly Conditions (open staged period checkbox modals)
   container.querySelectorAll("[data-board-reg-rule]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
+    btn.addEventListener("click", () => {
       const rule = ctx.rulesById[btn.getAttribute("data-board-reg-rule")];
       const card = ctx.cardsById[btn.getAttribute("data-board-reg-card")];
       if (rule && card) {
-        await ctx.toggleRuleRegistration({ rule, card, txDate: ctx.todayIso() });
+        openRegPeriodModal(ctx, rule, card);
       }
     });
   });
@@ -2794,10 +3293,9 @@ export function renderSettingsTab(container, ctx) {
     ctx.showToast("已將新增活動標記為已閱");
   });
   container.querySelectorAll("[data-monthly-cond-btn]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
+    btn.addEventListener("click", () => {
       const condId = btn.getAttribute("data-monthly-cond-btn");
-      const monthKey = ctx.todayIso().slice(0, 7);
-      await ctx.toggleMonthlyCondition(condId, monthKey);
+      if (condId) openMonthlyCondPeriodModal(ctx, condId);
     });
   });
 
