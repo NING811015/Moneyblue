@@ -1,4 +1,4 @@
-const CACHE_VERSION = "moneyblue-2b318-v5";
+const CACHE_VERSION = "moneyblue-2b318-v6";
 
 // Strict 20-entry static App Shell whitelist (19 physical files + root "./")
 const APP_SHELL = [
@@ -66,7 +66,15 @@ function isExcludedPath(decodedLowerPath, rawPathname, manifestPath) {
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE_VERSION).then((cache) => cache.addAll(APP_SHELL))
+    caches
+      .open(CACHE_VERSION)
+      .then((cache) =>
+        Promise.all(
+          APP_SHELL.map((url) =>
+            cache.add(new Request(url, { cache: "reload" }))
+          )
+        )
+      )
   );
 });
 
