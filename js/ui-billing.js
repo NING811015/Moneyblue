@@ -115,6 +115,25 @@ function buildTicketAutoTopupCaps(ctx, ticket, anchorDate) {
           ? 0
           : Math.min(capAmountNum, Math.round(rawUsed))
         : Math.round(rawUsed);
+    const topupUnit = Number(ticket.auto_topup_amount || 500);
+    const capRate =
+      params.cap_applies_to === "bonus_only"
+        ? Number(params.bonus_rate ?? 0)
+        : Number(params.total_rate ?? params.bonus_rate ?? 0);
+    const perTopupReward =
+      params.cap_type === "reward"
+        ? Math.floor(topupUnit * (capRate / 100))
+        : Math.floor(
+            capAmountNum *
+              (Number(params.total_rate ?? params.bonus_rate ?? 0) / 100)
+          );
+    const isSingleTopupCap =
+      params.cap_type === "spend"
+        ? capAmountNum <= topupUnit
+        : perTopupReward > 0 && capAmountNum <= perTopupReward;
+    const isReached = !regBlocked && used >= capAmountNum;
+    const targetReward =
+      params.cap_type === "reward" ? capAmountNum : perTopupReward;
     items.push({
       rule,
       params,
@@ -122,6 +141,10 @@ function buildTicketAutoTopupCaps(ctx, ticket, anchorDate) {
       capAmount: capAmountNum,
       periodLabel,
       regStatus,
+      regBlocked,
+      isSingleTopupCap,
+      isReached,
+      targetReward,
     });
   }
   return items;
@@ -582,28 +605,35 @@ export function renderBillingTab(container, ctx) {
             ? `<div class="ticket-cap-inline">
                 ${autoTopupCaps
                   .map((capItem) => {
-                    const pct =
-                      capItem.capAmount > 0
-                        ? Math.min(100, Math.round((capItem.used / capItem.capAmount) * 100))
-                        : 0;
-                    const fillCls = pct >= 95 ? "danger" : pct >= 75 ? "warn" : "";
-                    const unit = capItem.params.cap_type === "reward" ? "回饋" : "消費";
+                    let statusHtml;
+                    if (capItem.isSingleTopupCap) {
+                      statusHtml = capItem.isReached
+                        ? `<span class="cap-row-amt" style="color:var(--ok);">${
+                            capItem.targetReward > 0
+                              ? `已達標 (NT$ ${ctx.fmtNum(capItem.targetReward)})`
+                              : "已達標"
+                          }</span>`
+                        : `<span class="cap-row-amt muted">未達標</span>`;
+                    } else {
+                      const prefix =
+                        capItem.params.cap_type === "reward" ? "已領" : "已加值";
+                      const reachedStyle = capItem.isReached
+                        ? ' style="color:var(--ok);"'
+                        : "";
+                      const cls = capItem.isReached
+                        ? "cap-row-amt"
+                        : "cap-row-amt muted";
+                      statusHtml = `<span class="${cls}"${reachedStyle}>${prefix} ${ctx.fmtNum(
+                        capItem.used
+                      )} / ${ctx.fmtNum(capItem.capAmount)}</span>`;
+                    }
                     return `
                       <div class="cap-row">
                         <div class="cap-row-head">
                           <span class="cap-row-title">${ctx.escapeHtml(
                             capItem.rule.plan_name
                           )}</span>
-                          <span class="cap-row-amt">${ctx.fmtNum(capItem.used)} / ${ctx.fmtNum(
-                      capItem.capAmount
-                    )} ${unit}</span>
-                        </div>
-                        <div class="progress-track">
-                          <div class="progress-fill ${fillCls}" style="width:${pct}%"></div>
-                        </div>
-                        <div class="cap-row-foot">
-                          <span>${ctx.escapeHtml(capItem.periodLabel)}</span>
-                          <span>${pct}%</span>
+                          ${statusHtml}
                         </div>
                       </div>`;
                   })
