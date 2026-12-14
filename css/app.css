@@ -896,13 +896,13 @@ details.accordion > summary.acc-summary {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 10px 12px;
+  padding: 6px 12px;
   cursor: pointer;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 700;
-  color: #FFFFFF;
+  color: #0369A1;
   user-select: none;
-  background: #0369A1;
+  background: #E0F2FE;
 }
 
 details.accordion > summary.acc-summary::-webkit-details-marker {
@@ -912,13 +912,13 @@ details.accordion > summary.acc-summary::-webkit-details-marker {
 details.accordion > summary.acc-summary::after {
   content: "▾";
   font-size: 12px;
-  color: rgba(255, 255, 255, 0.9);
+  color: #0369A1;
   transition: transform 0.15s;
 }
 
 details.accordion[open] > summary.acc-summary {
-  border-bottom: 1px solid #0369A1;
-  background: #0369A1;
+  border-bottom: 1px solid #BAE6FD;
+  background: #E0F2FE;
 }
 
 details.accordion[open] > summary.acc-summary::after {
@@ -1887,17 +1887,18 @@ input.entry-merchant-input:focus {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 8px;
-  background: var(--surface-2);
-  border-radius: 8px;
+  padding: 4px 8px;
+  background: #EEF2F6;
+  border: 1px solid var(--border);
+  border-radius: 7px;
   font-size: 12px;
   font-weight: 700;
-  color: var(--text);
+  color: #334155;
   margin-bottom: 4px;
 }
 .tx-day-subtotals {
   font-size: 11px;
-  color: var(--muted);
+  color: #475569;
   font-weight: 600;
 }
 .tx-item {
