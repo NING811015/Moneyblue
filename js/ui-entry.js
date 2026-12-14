@@ -4,7 +4,6 @@ import {
   MOBILE_PAYMENT_CHANNELS,
   formatCurrencyAmount,
   getCurrencyLabel,
-  getCurrencySymbol,
   sortTicketsByBrandAndName,
   sortTxCategoriesMap,
 } from "./constants.js";
@@ -24,7 +23,6 @@ import {
   projectLedgerState,
 } from "./ledger.js";
 import {
-  buildCancelInstallmentEvents,
   createInstallmentPlan,
   shiftTransactionToNextCycle,
 } from "./billing.js";
@@ -171,7 +169,6 @@ const entryState = {
   isOverseasAcquirer: false,
   isInstallment: false,
   installmentPeriods: 3,
-  remainderStrategy: "first",
   repeatFreqUnit: null, // null | "day" | "week" | "month" | "year"
   repeatIntervalStr: "1",
   repeatTotalCountStr: "",
@@ -410,46 +407,6 @@ function syncInitialSelection(ctx) {
     ) {
       entryState.expenseCategory = getDefaultExpenseCategory(ctx);
     }
-  }
-
-  const prefill = ctx.consumePrefill();
-  if (prefill) {
-    entryState.mode = "purchase";
-    if (prefill.cardId && ctx.cardsById[prefill.cardId]) {
-      entryState.instrumentType = "card";
-      entryState.selectedCardId = prefill.cardId;
-      entryState.cardVariantCurrency = prefill.cardVariantCurrency || null;
-      entryState.selectedOptionKey = entryState.cardVariantCurrency
-        ? `${prefill.cardId}::${entryState.cardVariantCurrency}`
-        : prefill.cardId;
-    }
-    if (prefill.amount !== undefined && prefill.amount !== null && prefill.amount !== "") {
-      entryState.amountStr = String(prefill.amount);
-    }
-    if (prefill.currency && CURRENCIES.includes(prefill.currency)) {
-      entryState.currency = prefill.currency;
-    }
-    if (prefill.paymentChannel && prefill.paymentChannel !== "實體卡") {
-      entryState.selectedMobileChannel = prefill.paymentChannel;
-    } else {
-      entryState.selectedMobileChannel = null;
-    }
-    if (prefill.merchant !== undefined) {
-      entryState.merchant = prefill.merchant || "";
-    }
-    if (prefill.note !== undefined) {
-      entryState.note = prefill.note || "";
-    }
-    entryState.channelMode =
-      prefill.channelMode === "online" ? "online" : "physical";
-    entryState.isOverseasAcquirer = Boolean(prefill.isOverseasAcquirer);
-    entryState.isInstallment =
-      Boolean(prefill.isInstallment) &&
-      ctx.cardsById[entryState.selectedCardId]?.card_type !== "debit" &&
-      entryState.currency === "TWD";
-    entryState.installmentPeriods = Number(prefill.installmentPeriods) || 3;
-    entryState.cardHolderType = "primary";
-    return;
   }
 
   const ordered = getOrderedInstruments(ctx);
@@ -902,7 +859,7 @@ function handleRefundTransaction(ctx, tx) {
   });
 }
 
-export async function shiftTxToNextCycle(ctx, tx) {
+async function shiftTxToNextCycle(ctx, tx) {
   if (!tx) return;
   const card = ctx.cardsById[tx.card_id];
   const bank = card ? ctx.banksById[card.bank_id] : null;
@@ -1159,9 +1116,6 @@ export function openTxActionModal(ctx, tx) {
 }
 
 async function handleDeleteTransaction(ctx, tx) {
-  const relatedPlan = ctx.rawStores.installment_plans.find(
-    (p) => p && p.tx_id === tx.tx_id && p.status === "active"
-  );
   ctx.openModal({
     title: "確認作廢交易",
     bodyHtml: `
@@ -1594,13 +1548,13 @@ function openUninitializedTicketModal(ctx, sub, payload) {
               ctx.showToast("請輸入大於或等於 0 的實際餘額");
               return;
             }
-            const updatedSub = initializeTicketTracking(sub, "tracked", {
-              initialBalance: initBal,
-            });
-            await put(ctx.db, "sub_accounts", {
-              ...updatedSub,
+            const updatedSub = {
+              ...initializeTicketTracking(sub, "tracked", {
+                initialBalance: initBal,
+              }),
               updated_at: new Date().toISOString(),
-            });
+            };
+            await put(ctx.db, "sub_accounts", updatedSub);
             const nextMap = { ...ctx.subAccountsById, [sub.sub_account_id]: updatedSub };
             const nextLedger = projectLedgerState(ctx.rawStores.transactions, nextMap);
             ctx.closeModal();
@@ -2267,7 +2221,7 @@ export function renderEntryTab(container, ctx) {
         entryState.mode === "ticket"
           ? enabledTickets.length === 0
             ? `<div class="callout callout-warn">
-                尚未啟用任何電子票證。請至「設定 → 電子票證管理」勾選常刷之聯名票證，或在「帳單明細」展開未啟用票證快速啟用。
+                尚未啟用任何電子票證。請至「設定 → ⑤ 電子票證管理」點選票證右側 ✏️ 啟用並設定餘額。
               </div>`
             : `
             <div class="entry-row">

@@ -74,19 +74,6 @@ html.scroll-locked {
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
-.travel-top-btn {
-  max-width: 56vw;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.travel-top-btn.locked {
-  background: var(--accent-soft);
-  border-color: #7DD3FC;
-  color: var(--accent-hover);
-}
-
 .pill {
   display: inline-flex;
   align-items: center;
@@ -278,13 +265,6 @@ html.scroll-locked {
 }
 
 /* Buttons */
-.btn-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 6px;
-}
-
 .btn {
   display: inline-flex;
   align-items: center;
@@ -344,12 +324,6 @@ html.scroll-locked {
   border-radius: 7px;
 }
 
-.btn-block {
-  width: 100%;
-  padding: 9px 14px;
-  font-size: 14px;
-}
-
 .btn-icon {
   width: 30px;
   height: 30px;
@@ -381,28 +355,6 @@ html.scroll-locked {
   margin-top: 6px;
 }
 
-.form-row-3 {
-  display: grid;
-  grid-template-columns: 1.15fr 0.75fr 1fr;
-  gap: 6px;
-  margin-top: 6px;
-}
-
-.form-grid {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 8px;
-}
-
-@media (min-width: 520px) {
-  .form-grid-2 {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .form-grid-3 {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-
 .field {
   display: flex;
   flex-direction: column;
@@ -421,8 +373,7 @@ html.scroll-locked {
   text-overflow: ellipsis;
 }
 
-.input,
-.select {
+.input {
   width: 100%;
   min-width: 0;
   padding: 6px 8px;
@@ -434,8 +385,7 @@ html.scroll-locked {
   font-family: inherit;
 }
 
-input.input-sm,
-.select-sm {
+input.input-sm {
   height: 36px;
   min-height: 36px;
   padding: 0 8px;
@@ -456,8 +406,7 @@ textarea.textarea-sm {
   min-height: 34px;
 }
 
-.input:focus,
-.select:focus {
+.input:focus {
   outline: none;
   border-color: var(--accent);
   box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.14);
@@ -522,28 +471,6 @@ textarea.textarea-sm {
 }
 
 /* Single-Row Amount Bar */
-.amount-line {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 11px;
-  padding: 6px 8px;
-  margin-bottom: 8px;
-  box-shadow: var(--shadow-sm);
-}
-
-.amount-line .select {
-  width: auto;
-  flex-shrink: 0;
-  font-weight: 700;
-  color: var(--accent-hover);
-  background: var(--accent-soft);
-  border-color: #BAE6FD;
-  padding: 6px 8px;
-}
-
 .amount-native-input {
   flex: 1;
   min-width: 0;
@@ -589,19 +516,6 @@ textarea.textarea-sm {
   cursor: pointer;
 }
 
-.compact-rail {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  overflow-x: auto;
-  padding: 6px 1px 2px;
-  scrollbar-width: none;
-}
-
-.compact-rail::-webkit-scrollbar {
-  display: none;
-}
-
 .chip {
   display: inline-flex;
   align-items: center;
@@ -635,22 +549,6 @@ textarea.textarea-sm {
   gap: 5px;
   flex-wrap: wrap;
   padding: 2px 0;
-}
-
-.inline-toggle-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 0;
-  margin-top: 4px;
-}
-
-.inline-toggle-row .inline-expand {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px;
 }
 
 /* Width-locked Lightweight Merchant Autocomplete */
@@ -693,8 +591,7 @@ textarea.textarea-sm {
   border-bottom: none;
 }
 
-.ac-item:hover,
-.ac-item.active {
+.ac-item:hover {
   background: var(--accent-soft);
 }
 
@@ -938,24 +835,7 @@ details.accordion[open] > summary.acc-summary::after {
   background: var(--surface);
 }
 
-.reg-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 8px;
-  margin-top: 5px;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-}
-
-.reg-row.dimmed {
-  opacity: 0.55;
-  background: #F1F5F9;
-}
-
-/* Lists & Currency Badges */
+/* Lists & Audit */
 .list-row {
   display: flex;
   align-items: center;
@@ -968,57 +848,6 @@ details.accordion[open] > summary.acc-summary::after {
 .list-row:last-child {
   border-bottom: none;
   padding-bottom: 0;
-}
-
-.currency-split {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin: 6px 0 3px;
-}
-
-.currency-badge {
-  background: var(--accent-soft);
-  color: var(--accent-hover);
-  border: 1px solid #BAE6FD;
-  border-radius: 8px;
-  padding: 4px 10px;
-  font-size: 14px;
-  font-weight: 800;
-}
-
-/* Stats Grid & Audit */
-.stat-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
-}
-
-@media (min-width: 480px) {
-  .stat-grid {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-}
-
-.stat-box {
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 6px 8px;
-}
-
-.stat-label {
-  font-size: 11px;
-  color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.stat-value {
-  font-size: 15px;
-  font-weight: 700;
-  color: var(--text);
 }
 
 .audit-list {
@@ -1036,16 +865,6 @@ details.accordion[open] > summary.acc-summary::after {
   border-radius: 8px;
   padding: 8px;
   font-size: 12px;
-}
-
-.audit-item.warn {
-  border-color: #FDE68A;
-  background: var(--warn-soft);
-}
-
-.audit-item.danger {
-  border-color: #FECACA;
-  background: var(--danger-soft);
 }
 
 /* Calculator Modal */
@@ -1298,45 +1117,11 @@ details.accordion[open] > summary.acc-summary::after {
   white-space: nowrap;
 }
 
-/* Tab 4 3-Column FX Grid, Single-Row Bank VIP/Limit, Summary Bar, NEW Badge */
+/* Tab 4 3-Column FX Grid, Summary Bar, NEW Badge */
 .fx-grid-3 {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
-}
-
-.bank-inline-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: nowrap;
-  padding: 6px 0;
-  border-bottom: 1px solid var(--border);
-}
-
-.bank-inline-row:last-child {
-  border-bottom: none;
-  padding-bottom: 0;
-}
-
-.bank-inline-name {
-  min-width: 0;
-  flex: 1 1 auto;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.bank-inline-vip {
-  width: 96px;
-  flex-shrink: 0;
-}
-
-.bank-inline-limit {
-  width: 96px;
-  flex-shrink: 0;
 }
 
 .sys-summary-bar {
@@ -1627,17 +1412,6 @@ details.accordion[open] > summary.acc-summary::after {
   margin-top: 2px;
 }
 
-.fx-grid-3 {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}
-@media (max-width: 420px) {
-  .fx-grid-3 {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
 /* Custom Compact Picker Modal (2nd-layer stack) */
 .picker-backdrop {
   z-index: 80;
@@ -1722,8 +1496,6 @@ button.picker-trigger:disabled {
   background: var(--surface-2);
 }
 button.picker-trigger-sm {
-  height: 36px;
-  min-height: 36px;
   padding: 0 8px;
   font-size: 12px;
   border-radius: 8px;
@@ -1993,7 +1765,8 @@ input.entry-merchant-input:focus {
   display: grid;
   grid-template-columns: 1fr 1fr 1.45fr;
   width: 100%;
-  height: 36px;
+  height: 28px;
+  min-height: 28px;
 }
 .dec-channel-seg .mode-btn {
   justify-content: center;
@@ -2007,13 +1780,9 @@ input.entry-merchant-input:focus {
   gap: 2px;
 }
 #tab-decide > .card input.input-sm,
-#tab-decide > .card button.picker-trigger-sm,
-#tab-decide > .card .dec-channel-seg {
+#tab-decide > .card button.picker-trigger-sm {
   height: 28px;
   min-height: 28px;
-}
-#tab-decide > .card input.input-sm,
-#tab-decide > .card button.picker-trigger-sm {
   font-size: 12px;
   padding: 0 7px;
 }
@@ -2037,24 +1806,6 @@ input.entry-merchant-input:focus {
   display: flex;
   align-items: center;
   gap: 4px;
-}
-.btn-reg-todo {
-  background: #FFF7ED;
-  border: 1px solid #FDBA74;
-  color: #C2410C;
-  font-weight: 700;
-}
-.btn-reg-todo:hover {
-  background: #FFEDD5;
-}
-.btn-reg-done {
-  background: #ECFDF5;
-  border: 1px solid #6EE7B7;
-  color: #047857;
-  font-weight: 700;
-}
-.btn-reg-done:hover {
-  background: #D1FAE5;
 }
 
 .inst-plan-summary {
@@ -2128,12 +1879,13 @@ button.switch-plan-trigger {
 }
 .card-maint-row1 input.input-sm,
 .card-maint-row1 button.picker-trigger-sm,
-.card-maint-row2 input.input-sm,
-.card-maint-row2 #btn-save-mc-settings {
+.card-maint-row2 input.input-sm {
   height: 32px;
   min-height: 32px;
 }
 .card-maint-row2 #btn-save-mc-settings {
+  height: 32px;
+  min-height: 32px;
   width: 100%;
   padding: 0 6px;
 }

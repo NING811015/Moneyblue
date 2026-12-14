@@ -56,44 +56,6 @@ function isValidTxCategoriesMap(val) {
   );
 }
 
-/**
- * Canonical Append-Only ledger transaction field list (SPEC 2.2 & Schema 4.1).
- * Uniqueness contract:
- * - sync_queue.op_id: unique primary key
- * - transactions.tx_id: unique primary key
- * - transactions.source_op_id: non-unique (multiple ledger rows can share one operation)
- * - transactions.batch_id: non-unique (groups atomic multi-row ledger entries)
- */
-export const TRANSACTION_LEDGER_FIELDS = Object.freeze([
-  "tx_id",
-  "source_op_id",
-  "batch_id",
-  "transaction_kind",
-  "payment_channel",
-  "channel_mode",
-  "is_overseas_acquirer",
-  "payment_instrument_type",
-  "payment_instrument_id",
-  "card_id",
-  "card_holder_type",
-  "card_variant_currency",
-  "active_switch_plan_id",
-  "matched_rule_id",
-  "recorded_reward_twd",
-  "account_id",
-  "expense_category",
-  "is_special_ticket_category",
-  "amount",
-  "currency",
-  "transaction_date",
-  "posted_date",
-  "billing_cycle_override",
-  "reverses_tx_id",
-  "reverses_batch_id",
-  "refunds_tx_id",
-  "created_at",
-]);
-
 function ensureStore(db, name, options) {
   if (!db.objectStoreNames.contains(name)) {
     return db.createObjectStore(name, options);
@@ -666,8 +628,6 @@ export function migrateSeedV2A(rawSeed) {
   return { normalized, migrationReport };
 }
 
-export const migrateSeed = migrateSeedV2A;
-
 /**
  * Validates a full backup JSON payload exported by exportFullBackup().
  * Supports restoring v2/v3 backups into v4 seamlessly.
@@ -1145,6 +1105,8 @@ export function mergeSeedPreservingCustom(existingData = {}, incomingSeed = {}) 
         status: "closed",
         closed_date: prev.closed_date,
         needs_expiry_update: false,
+        revision: (prev.revision || 1) + 1,
+        updated_at: prev.updated_at || new Date().toISOString(),
       };
       preserved.closedCardIds.push(cardId);
     }
@@ -1185,6 +1147,7 @@ export function mergeSeedPreservingCustom(existingData = {}, incomingSeed = {}) 
               policy_source: "user_custom",
             }
           : {};
+      const nowIso = new Date().toISOString();
       nextSubs[subId] = {
         ...nextSubs[subId],
         is_enabled: Boolean(prev.is_enabled),
@@ -1192,6 +1155,8 @@ export function mergeSeedPreservingCustom(existingData = {}, incomingSeed = {}) 
         balance: normalizedPrev.balance,
         balance_tracking: normalizedPrev.balance_tracking,
         ...customLimits,
+        revision: (prev.revision || 1) + 1,
+        updated_at: prev.updated_at || nowIso,
       };
     }
   }
@@ -1199,8 +1164,15 @@ export function mergeSeedPreservingCustom(existingData = {}, incomingSeed = {}) 
   for (const sub of Object.values(nextSubs)) {
     if (sub?.type === "e_ticket" && sub.parent_card_id) {
       if (nextCards[sub.parent_card_id]?.status === "closed") {
+        const prevSub = existingSubs[sub.sub_account_id];
         sub.status = "closed";
         sub.is_enabled = false;
+        sub.revision = Math.max(
+          Number(sub.revision || 1),
+          (prevSub?.revision || 1) + 1
+        );
+        sub.updated_at =
+          sub.updated_at || prevSub?.updated_at || new Date().toISOString();
       }
     }
   }

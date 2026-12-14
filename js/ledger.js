@@ -122,6 +122,7 @@ export function initializeTicketTracking(
       ...subAccount,
       balance_tracking: "tracked",
       balance: bal,
+      revision: (subAccount.revision || 1) + 1,
     };
   }
   if (mode === "uninitialized") {
@@ -129,6 +130,7 @@ export function initializeTicketTracking(
       ...subAccount,
       balance_tracking: "uninitialized",
       balance: null,
+      revision: (subAccount.revision || 1) + 1,
     };
   }
   throw new Error(`不支援的票證餘額追蹤模式: ${mode}`);

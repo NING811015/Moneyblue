@@ -83,13 +83,6 @@ function buildTicketAutoTopupCaps(ctx, ticket, anchorDate) {
       cardsById: ctx.cardsById,
       fxRates: ctx.fxRates,
     });
-    const periodLabel = formatPeriodRangeLabel({
-      capPeriod,
-      periodKey,
-      statementDay: card.statement_day ?? bank?.default_statement_day ?? null,
-      dueDay: card.due_day ?? bank?.default_due_day ?? null,
-      anchorDate,
-    });
     const regStatus = rule.registration?.required
       ? evaluateRegistrationStatus(
           rule,
@@ -139,7 +132,6 @@ function buildTicketAutoTopupCaps(ctx, ticket, anchorDate) {
       params,
       used,
       capAmount: capAmountNum,
-      periodLabel,
       regStatus,
       regBlocked,
       isSingleTopupCap,
@@ -252,7 +244,6 @@ function buildCardRewardSummaries(ctx, cycleKey) {
     return {
       ...unit,
       activePlanLabel: breakdown.activePlanLabel,
-      rulesCount: ruleItems.length,
       sharedPools,
       ruleItems,
       maxPct,

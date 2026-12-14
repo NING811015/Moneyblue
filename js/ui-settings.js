@@ -1281,6 +1281,7 @@ function openSettingsTicketMaintainModal(ctx, ticket) {
               await put(ctx.db, "sub_accounts", {
                 ...ticket,
                 is_enabled: true,
+                revision: (ticket.revision || 1) + 1,
                 updated_at: new Date().toISOString(),
               });
               ctx.closeModal();
@@ -1310,6 +1311,7 @@ function openSettingsTicketMaintainModal(ctx, ticket) {
               await put(ctx.db, "sub_accounts", {
                 ...ticket,
                 is_enabled: true,
+                revision: (ticket.revision || 1) + 1,
                 updated_at: new Date().toISOString(),
               });
             } else {
@@ -1375,6 +1377,7 @@ function openSettingsTicketMaintainModal(ctx, ticket) {
             ...ticket,
             is_enabled: false,
             is_pinned: false,
+            revision: (ticket.revision || 1) + 1,
             updated_at: new Date().toISOString(),
           });
           ctx.closeModal();
@@ -2253,6 +2256,7 @@ function openCardDetailModal(ctx, cardId) {
                   linkedTickets.map((t) => ({
                     ...t,
                     status: "active",
+                    revision: (t.revision || 1) + 1,
                     updated_at: new Date().toISOString(),
                   }))
                 );
@@ -2292,6 +2296,7 @@ function openCardDetailModal(ctx, cardId) {
                     status: "closed",
                     is_enabled: false,
                     is_pinned: false,
+                    revision: (t.revision || 1) + 1,
                     updated_at: new Date().toISOString(),
                   }))
                 );
@@ -2375,6 +2380,7 @@ function openCardDetailModal(ctx, cardId) {
                   ...t,
                   name: t.name.replaceAll(oldName, newName),
                   source: "manual",
+                  revision: (t.revision || 1) + 1,
                   updated_at: nowIso,
                 }))
               );
@@ -3904,6 +3910,7 @@ export function renderSettingsTab(container, ctx) {
               matchingCards.map((c) => ({
                 ...c,
                 card_tier_level: val || c.card_tier_level,
+                revision: (c.revision || 1) + 1,
                 updated_at: new Date().toISOString(),
               }))
             );
@@ -4050,6 +4057,7 @@ export function renderSettingsTab(container, ctx) {
       await put(ctx.db, "sub_accounts", {
         ...sub,
         is_pinned: nextPinned,
+        revision: (sub.revision || 1) + 1,
         updated_at: new Date().toISOString(),
       });
       await ctx.reloadState();

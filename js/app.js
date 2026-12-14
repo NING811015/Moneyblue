@@ -11,17 +11,13 @@ import {
   TICKET_BRAND_ORDER,
   normalizeMerchantText,
 } from "./constants.js";
-import { deleteById, loadAllStores, openDB, put, setAppState } from "./db.js";
+import { loadAllStores, openDB, setAppState } from "./db.js";
 import {
   buildPurchaseBatch,
   collectDueRecurringOccurrences,
   commitLedgerBatch,
   projectLedgerState,
 } from "./ledger.js";
-import {
-  computePeriodKey,
-  evaluateRegistrationStatus,
-} from "./reward-engine.js";
 import { renderBillingTab } from "./ui-billing.js";
 import { renderDecideTab } from "./ui-decide.js";
 import { computeSnapshotForCardTx, renderEntryTab } from "./ui-entry.js";
@@ -32,7 +28,6 @@ const bootStart = performance.now();
 let waitingSw = null;
 let toastTimer = null;
 let activeTab = "entry";
-let pendingPrefill = null;
 
 function $(id) {
   return document.getElementById(id);
@@ -217,13 +212,9 @@ const ctx = {
       return (baseOrderRank.get(a) || 99) - (baseOrderRank.get(b) || 99);
     });
 
-    const rest = sorted.slice(4);
     return {
       top3: sorted.slice(0, 3),
       more12: sorted.slice(3),
-      top4: sorted.slice(0, 4),
-      more11: rest,
-      more10: rest,
     };
   },
 
@@ -456,16 +447,6 @@ const ctx = {
     ctx.renderActiveTab();
   },
 
-  async toggleMonthlyCondition(conditionId, monthKey) {
-    if (!ctx.db || !conditionId || !monthKey) return;
-    const key = `${conditionId}:${monthKey}`;
-    const nextMap = { ...(ctx.appState.monthly_conditions || {}) };
-    nextMap[key] = !Boolean(nextMap[key]);
-    await setAppState(ctx.db, "monthly_conditions", nextMap);
-    await ctx.reloadState();
-    ctx.renderActiveTab();
-  },
-
   async reloadState() {
     if (!ctx.db) return;
     const stores = await loadAllStores(ctx.db);
@@ -552,81 +533,6 @@ const ctx = {
       panel.classList.toggle("active", panel.id === `tab-${tabName}`);
     });
     ctx.renderActiveTab();
-  },
-
-  prefillEntry(payload) {
-    pendingPrefill = payload;
-    ctx.switchTab("entry");
-  },
-
-  consumePrefill() {
-    const p = pendingPrefill;
-    pendingPrefill = null;
-    return p;
-  },
-
-  async toggleRuleRegistration({ rule, card, txDate = todayIso() }) {
-    if (!ctx.db || !rule || !card) return;
-    const bank = ctx.banksById[card.bank_id] || null;
-    const periodKey = computePeriodKey(
-      rule.registration?.cycle || "calendar_month",
-      txDate,
-      card,
-      bank,
-      {
-        effectiveFrom: rule.effective_from,
-        effectiveUntil: rule.effective_until,
-      }
-    );
-    const existing = (ctx.rawStores.rule_registrations || []).find(
-      (r) =>
-        r &&
-        r.rule_id === rule.rule_id &&
-        r.card_id === card.card_id &&
-        r.period_key === periodKey &&
-        r.status === "registered"
-    );
-
-    if (existing) {
-      await deleteById(ctx.db, "rule_registrations", existing.reg_id);
-      if (Array.isArray(ctx.knownRegRuleIds) && !ctx.knownRegRuleIds.includes(rule.rule_id)) {
-        await setAppState(ctx.db, "known_reg_rule_ids", [...ctx.knownRegRuleIds, rule.rule_id]);
-      }
-      await ctx.reloadState();
-      ctx.renderActiveTab();
-      showToast(`已取消「${card.name}｜${rule.plan_name}」當期登錄`);
-      return;
-    }
-
-    const status = evaluateRegistrationStatus(
-      rule,
-      card,
-      txDate,
-      ctx.rawStores.rule_registrations || [],
-      { bank, cardsById: ctx.cardsById }
-    );
-    if (status.occupiedByOtherCard || status.limitReached) {
-      showToast(status.warning || "無法登錄：名額已滿或已由他卡佔用");
-      return;
-    }
-
-    const regId = `${rule.rule_id}__${card.card_id}__${periodKey}`;
-    await put(ctx.db, "rule_registrations", {
-      reg_id: regId,
-      rule_id: rule.rule_id,
-      card_id: card.card_id,
-      bank_id: card.bank_id,
-      period_key: periodKey,
-      year: Number(String(txDate).slice(0, 4)),
-      status: "registered",
-      updated_at: new Date().toISOString(),
-    });
-    if (Array.isArray(ctx.knownRegRuleIds) && !ctx.knownRegRuleIds.includes(rule.rule_id)) {
-      await setAppState(ctx.db, "known_reg_rule_ids", [...ctx.knownRegRuleIds, rule.rule_id]);
-    }
-    await ctx.reloadState();
-    ctx.renderActiveTab();
-    showToast(`已標記「${card.name}｜${rule.plan_name}」當期登錄`);
   },
 
   openModal({ title, bodyHtml, actions = [], onMount = null }) {

@@ -16,7 +16,7 @@ import {
   normalizeMerchantText,
   normalizeRegionToken,
 } from "./constants.js";
-import { resolveBillingCycle, resolveEffectiveBillingDate } from "./billing.js";
+import { resolveBillingCycle } from "./billing.js";
 import { projectLedgerState } from "./ledger.js";
 
 const CURRENCY_TO_DEFAULT_REGION = {
@@ -980,7 +980,6 @@ export function computeUsedCapFromTransactions({
 
     if (!matchesBucket) continue;
 
-    const txAnchorDate = resolveEffectiveBillingDate(tx);
     const txPeriod = computePeriodKey(cycleToUse, tx.transaction_date, txCard, bank, {
       postedDate: tx.posted_date || null,
       billingCycleOverride: tx.billing_cycle_override || null,
@@ -989,7 +988,6 @@ export function computeUsedCapFromTransactions({
     });
 
     if (txPeriod !== periodKey) continue;
-    void txAnchorDate;
 
     if (filterByRuleScope && !doesLedgerTxMatchCumulativeScope(tx, rule)) {
       continue;

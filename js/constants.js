@@ -1,7 +1,7 @@
 /**
  * Domain constants & standard region mappings for Moneyblue PWA (Phase 2B-3.6, Schema 4.1).
  */
-export const APP_VERSION = "2B-3.18.0";
+export const APP_VERSION = "2B-3.19.0";
 
 export const TX_CATEGORY_MAJOR_ORDER = Object.freeze([
   "日常",
@@ -158,25 +158,6 @@ export const DEFAULT_TOP_MOBILE_CHANNELS = Object.freeze([
   "全支付",
 ]);
 
-export const PAYMENT_INSTRUMENT_TYPES = Object.freeze([
-  "credit_card",
-  "debit_card",
-  "e_ticket",
-  "pass_through_bill",
-  "cash",
-  "bank_transfer",
-]);
-
-export const TRANSACTION_KINDS = Object.freeze([
-  "purchase",
-  "refund",
-  "bill_accrual",
-  "bill_settlement",
-  "ticket_topup",
-  "reversal",
-  "adjustment",
-]);
-
 /**
  * 11 supported currencies (TWD + 10 foreign currencies including CNY, ordered consistently across site).
  */
@@ -270,20 +251,6 @@ export const DEFAULT_FX_RATES = Object.freeze({
   GBP: 41.0,
   policy_source: "app_default",
 });
-
-export const EXPENSE_CATEGORIES = Object.freeze([
-  "餐飲",
-  "交通",
-  "購物",
-  "超市量販",
-  "網購",
-  "旅遊住宿",
-  "娛樂影音",
-  "醫療保健",
-  "電信帳單",
-  "保險稅金",
-  "其他",
-]);
 
 /**
  * 14 structured rule channel tags (added "繳費稅" and "儲值/禮券" in Schema 4.1).

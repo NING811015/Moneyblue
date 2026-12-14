@@ -73,25 +73,6 @@ function computeRemainingCapText(ctx, card, rule, txDate) {
   )}`;
 }
 
-function findRegTarget(ctx, item) {
-  const ex = item.breakdown?.exclusive;
-  if (ex?.registration_status?.required) {
-    return {
-      rule: ctx.rulesById[ex.rule_id],
-      regStatus: ex.registration_status,
-    };
-  }
-  for (const ind of item.breakdown?.independent || []) {
-    if (ind?.registration_status?.required) {
-      return {
-        rule: ctx.rulesById[ind.rule_id],
-        regStatus: ind.registration_status,
-      };
-    }
-  }
-  return null;
-}
-
 function formatWarningLine(w) {
   const s = String(w || "").trim();
   if (/^(⚠️|🎯|📌|🔄)/.test(s)) return s;
@@ -307,7 +288,6 @@ function renderRecCard(ctx, item, idx, isVerified, txDate) {
     ? ctx.rulesById[item.primary_rule_id]
     : null;
   const capInfo = computeRemainingCapText(ctx, card, primaryRule, txDate);
-  const regTarget = findRegTarget(ctx, item);
   const indPlans = (item.breakdown?.independent || [])
     .map((x) =>
       x.is_rate_only

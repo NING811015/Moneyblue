@@ -135,32 +135,6 @@ export async function bulkPut(db, storeName, items) {
 }
 
 /**
- * Clears all records in a single object store.
- * @param {IDBDatabase} db
- * @param {string} storeName
- */
-export async function clearStore(db, storeName) {
-  const tx = db.transaction(storeName, "readwrite");
-  tx.objectStore(storeName).clear();
-  await txDone(tx);
-}
-
-/**
- * Returns record counts for all 10 object stores.
- * @param {IDBDatabase} db
- */
-export async function getStoreCounts(db) {
-  const tx = db.transaction(STORE_NAMES, "readonly");
-  const entries = await Promise.all(
-    STORE_NAMES.map(async (name) => {
-      const count = await reqToPromise(tx.objectStore(name).count());
-      return [name, count];
-    })
-  );
-  return Object.fromEntries(entries);
-}
-
-/**
  * Atomically imports normalized seed static tables (banks, cards, rules, sub_accounts)
  * while preserving existing user ledger stores (transactions, projects, installment_*).
  * On initial import, seeds app_state.known_reg_rule_ids so pre-existing rules are not marked NEW.
