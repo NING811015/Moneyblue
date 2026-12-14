@@ -1,4 +1,4 @@
-const CACHE_VERSION = "moneyblue-2b318-v3";
+const CACHE_VERSION = "moneyblue-2b318-v4";
 
 // Strict 20-entry static App Shell whitelist (19 physical files + root "./")
 const APP_SHELL = [

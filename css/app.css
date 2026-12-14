@@ -1,5 +1,5 @@
 :root {
-  --bg: #F4F8FB;
+  --bg: #F1F5F9;
   --surface: #FFFFFF;
   --surface-2: #F8FAFC;
   --border: #E2E8F0;
@@ -900,9 +900,9 @@ details.accordion > summary.acc-summary {
   cursor: pointer;
   font-size: 14px;
   font-weight: 700;
-  color: var(--text);
+  color: #FFFFFF;
   user-select: none;
-  background: #F0F9FF;
+  background: #0369A1;
 }
 
 details.accordion > summary.acc-summary::-webkit-details-marker {
@@ -912,13 +912,13 @@ details.accordion > summary.acc-summary::-webkit-details-marker {
 details.accordion > summary.acc-summary::after {
   content: "▾";
   font-size: 12px;
-  color: var(--muted);
+  color: rgba(255, 255, 255, 0.9);
   transition: transform 0.15s;
 }
 
 details.accordion[open] > summary.acc-summary {
-  border-bottom: 1px solid var(--border);
-  background: #F0F9FF;
+  border-bottom: 1px solid #0369A1;
+  background: #0369A1;
 }
 
 details.accordion[open] > summary.acc-summary::after {
@@ -1241,7 +1241,7 @@ details.accordion[open] > summary.acc-summary::after {
   margin-top: 5px;
   padding: 5px 8px;
   border-radius: 8px;
-  background: #F1F5F9;
+  background: #F8FAFC;
   border: 1px solid var(--border);
 }
 
