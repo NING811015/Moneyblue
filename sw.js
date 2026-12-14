@@ -1,4 +1,4 @@
-const CACHE_VERSION = "moneyblue-2b318-v7";
+const CACHE_VERSION = "moneyblue-2b318-v8";
 
 // Strict 20-entry static App Shell whitelist (19 physical files + root "./")
 const APP_SHELL = [
@@ -18,10 +18,10 @@ const APP_SHELL = [
   "./js/ui-billing.js",
   "./js/ui-settings.js",
   "./js/firebase-config.js",
-  "./icons/icon-v3.svg",
-  "./icons/icon-192-v3.png",
-  "./icons/icon-512-v3.png",
-  "./icons/apple-touch-icon-v3.png",
+  "./icons/icon-v4.svg",
+  "./icons/icon-192-v4.png",
+  "./icons/icon-512-v4.png",
+  "./icons/apple-touch-icon-v4.png",
 ];
 
 const BYPASS_HOST_SUFFIXES = [
