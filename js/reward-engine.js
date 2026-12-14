@@ -921,6 +921,23 @@ export function computeUsedCapFromTransactions({
   const cycleToUse = periodCycleType || rule.cap_period || "unlimited";
   const minTx = rule.min_tx_amount ?? 0;
   const fixedBonusPerTx = Number(rule.fixed_bonus_reward || 0);
+  const isAutoTopupRule = rule.category === "auto_topup";
+  const allowedAutoTopupChannels =
+    isAutoTopupRule && Array.isArray(rule.payment_channels)
+      ? rule.payment_channels.filter(Boolean)
+      : [];
+  const resolvedAutoTopupParams = isAutoTopupRule
+    ? resolveEffectiveRuleParams(rule, card, bank).params
+    : null;
+  const autoTopupCapRate = resolvedAutoTopupParams
+    ? resolvedAutoTopupParams.cap_applies_to === "bonus_only"
+      ? Number(resolvedAutoTopupParams.bonus_rate ?? 0)
+      : Number(
+          resolvedAutoTopupParams.total_rate ??
+            resolvedAutoTopupParams.bonus_rate ??
+            0
+        )
+    : 0;
 
   let usedSpendTwd = 0;
   let usedRewardTwd = 0;
@@ -936,6 +953,19 @@ export function computeUsedCapFromTransactions({
       kind !== "bill_settlement" &&
       kind !== "refund"
     ) {
+      continue;
+    }
+
+    if (isAutoTopupRule) {
+      if (kind !== "ticket_topup") continue;
+      if (
+        allowedAutoTopupChannels.length > 0 &&
+        (!tx.payment_channel ||
+          !allowedAutoTopupChannels.includes(tx.payment_channel))
+      ) {
+        continue;
+      }
+    } else if (kind === "ticket_topup") {
       continue;
     }
 
@@ -977,7 +1007,21 @@ export function computeUsedCapFromTransactions({
       }
     }
 
-    if (typeof tx.recorded_reward_twd === "number") {
+    if (isAutoTopupRule) {
+      if (typeof tx.recorded_reward_twd === "number") {
+        usedRewardTwd += tx.recorded_reward_twd;
+      } else if (txSpendTwd >= minTx) {
+        if (rule.reward_mode === "fixed_per_tx" && fixedBonusPerTx > 0) {
+          usedRewardTwd += fixedBonusPerTx;
+        } else if (autoTopupCapRate > 0) {
+          const rawTxReward = txSpendTwd * (autoTopupCapRate / 100);
+          usedRewardTwd +=
+            rule.rounding_mode === "round"
+              ? Math.round(rawTxReward)
+              : Math.floor(rawTxReward);
+        }
+      }
+    } else if (typeof tx.recorded_reward_twd === "number") {
       usedRewardTwd += tx.recorded_reward_twd;
     }
   }

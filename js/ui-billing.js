@@ -83,12 +83,6 @@ function buildTicketAutoTopupCaps(ctx, ticket, anchorDate) {
       cardsById: ctx.cardsById,
       fxRates: ctx.fxRates,
     });
-    const used =
-      params.cap_type === "reward"
-        ? rule.reward_mode === "fixed_per_tx" && !usage.usedRewardTwd
-          ? usage.usedFixedBonusTwd
-          : usage.usedRewardTwd
-        : usage.usedSpendTwd;
     const periodLabel = formatPeriodRangeLabel({
       capPeriod,
       periodKey,
@@ -105,11 +99,27 @@ function buildTicketAutoTopupCaps(ctx, ticket, anchorDate) {
           { bank, cardsById: ctx.cardsById }
         )
       : null;
+    const capAmountNum = Number(params.cap_amount);
+    const rawUsed =
+      params.cap_type === "reward"
+        ? rule.reward_mode === "fixed_per_tx" && !usage.usedRewardTwd
+          ? usage.usedFixedBonusTwd
+          : usage.usedRewardTwd
+        : usage.usedSpendTwd;
+    const regBlocked = Boolean(
+      regStatus && regStatus.required && !regStatus.eligible
+    );
+    const used =
+      params.cap_type === "reward"
+        ? regBlocked
+          ? 0
+          : Math.min(capAmountNum, Math.round(rawUsed))
+        : Math.round(rawUsed);
     items.push({
       rule,
       params,
-      used: Math.round(used),
-      capAmount: Number(params.cap_amount),
+      used,
+      capAmount: capAmountNum,
       periodLabel,
       regStatus,
     });
