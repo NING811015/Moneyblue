@@ -272,8 +272,11 @@ export function computeRemainingInstallmentPrincipal(
 ) {
   const asOfDate = typeof opts === "string" ? opts : opts?.asOfDate ?? null;
   let validTxIdSet = null;
+  let eventsByPlanId = null;
   if (opts && typeof opts === "object") {
-    if (opts.activeTxIds instanceof Set) {
+    if (opts.activeTxIdSet instanceof Set) {
+      validTxIdSet = opts.activeTxIdSet;
+    } else if (opts.activeTxIds instanceof Set) {
       validTxIdSet = opts.activeTxIds;
     } else if (Array.isArray(opts.activeTxIds)) {
       validTxIdSet = new Set(opts.activeTxIds.filter(Boolean));
@@ -281,6 +284,9 @@ export function computeRemainingInstallmentPrincipal(
       validTxIdSet = new Set(
         opts.activeTransactions.map((t) => t?.tx_id).filter(Boolean)
       );
+    }
+    if (opts.eventsByPlanId instanceof Map) {
+      eventsByPlanId = opts.eventsByPlanId;
     }
   }
   const activePlanIds = new Set(
@@ -294,6 +300,19 @@ export function computeRemainingInstallmentPrincipal(
       .map((p) => p.plan_id)
   );
   let remaining = 0;
+  if (eventsByPlanId) {
+    for (const planId of activePlanIds) {
+      const planEvs = eventsByPlanId.get(planId);
+      if (!planEvs) continue;
+      for (const ev of planEvs) {
+        if (!ev) continue;
+        if (resolveInstallmentEventStatus(ev, asOfDate) === "scheduled") {
+          remaining += Number(ev.principal_amount || 0);
+        }
+      }
+    }
+    return remaining;
+  }
   for (const ev of events) {
     if (!ev || !activePlanIds.has(ev.plan_id)) continue;
     if (resolveInstallmentEventStatus(ev, asOfDate) === "scheduled") {
@@ -372,6 +391,8 @@ export function computeBankCreditUsage({
   installmentEvents = [],
   fxRates = DEFAULT_FX_RATES,
   asOfDate = null,
+  activeTxIdSet = null,
+  eventsByPlanId = null,
 }) {
   const bankCardIds = new Set(
     Object.values(cards)
@@ -407,7 +428,9 @@ export function computeBankCreditUsage({
   const remainingInstallmentPrincipal = computeRemainingInstallmentPrincipal(
     bankPlans,
     installmentEvents,
-    { asOfDate, activeTransactions }
+    activeTxIdSet || eventsByPlanId
+      ? { asOfDate, activeTxIdSet, activeTransactions, eventsByPlanId }
+      : { asOfDate, activeTransactions }
   );
 
   const clampedCardSpendTwd = Math.max(0, Math.round(cardSpendTwd));

@@ -24,6 +24,7 @@ import {
 import { openTxActionModal, renderGroupedTxListHtml } from "./ui-entry.js";
 
 const TX_BATCH_SIZE = 50;
+let kwDebounceTimer = null;
 
 const billingState = {
   subTab: "records", // "records" | "rewards"
@@ -34,6 +35,7 @@ const billingState = {
   cycleFilter: "",
   expandedCardKeys: {},
   openAccordions: new Set(["tickets", "autopay", "cards", "inst"]),
+  openInstallmentPlanIds: new Set(),
 };
 
 function getCycleOptions(todayIso) {
@@ -82,6 +84,7 @@ function buildTicketAutoTopupCaps(ctx, ticket, anchorDate) {
       transactions: ctx.rawStores.transactions,
       cardsById: ctx.cardsById,
       fxRates: ctx.fxRates,
+      projectedLedger: ctx.ledger,
     });
     const regStatus = rule.registration?.required
       ? evaluateRegistrationStatus(
@@ -195,6 +198,7 @@ function buildCardRewardSummaries(ctx, cycleKey) {
       fxRates: ctx.fxRates,
       anchorDate,
       capGroupLabels: ctx.capGroupLabels,
+      projectedLedger: ctx.ledger,
     });
 
     const attachPeriodLabel = (entry) => ({
@@ -480,6 +484,30 @@ function renderRecordsSubtabHtml(ctx, today) {
   };
 }
 
+function renderInstallmentEventsHtml(ctx, planEvents, today) {
+  return (planEvents || [])
+    .map((ev) => {
+      const effStatus = resolveInstallmentEventStatus(ev, today);
+      const dueHint = ev.due_date
+        ? ` ${ev.due_date.slice(5).replace("-", "/")}`
+        : "";
+      const statusBadge =
+        effStatus === "paid"
+          ? '<span class="pill pill-ok">已結清</span>'
+          : effStatus === "cancelled"
+          ? '<span class="pill">已取消</span>'
+          : `<span class="pill">待繳${ctx.escapeHtml(dueHint)}</span>`;
+      return `
+        <div class="list-row" style="padding:4px 0;">
+          <span class="muted">第 ${ev.period_index ?? "-"} 期（${ctx.escapeHtml(
+        ev.cycle_key
+      )}）· NT$${ctx.fmtNum(ev.principal_amount)}</span>
+          ${statusBadge}
+        </div>`;
+    })
+    .join("");
+}
+
 export function renderBillingTab(container, ctx) {
   const today = ctx.todayIso();
   if (billingState.cycleFilter === "") {
@@ -488,6 +516,137 @@ export function renderBillingTab(container, ctx) {
   if (!billingState.txCycle) {
     billingState.txCycle = "__ALL__";
   }
+
+  const subtabStickyHtml = `
+    <div class="billing-subtab-sticky">
+      <div class="subtab-bar" role="tablist">
+        <button type="button" class="subtab-btn ${
+          billingState.subTab === "records" ? "active" : ""
+        }" data-bill-subtab="records">消費明細</button>
+        <button type="button" class="subtab-btn ${
+          billingState.subTab === "rewards" ? "active" : ""
+        }" data-bill-subtab="rewards">回饋狀況</button>
+      </div>
+    </div>
+  `;
+
+  if (billingState.subTab === "records") {
+    if (kwDebounceTimer) {
+      clearTimeout(kwDebounceTimer);
+      kwDebounceTimer = null;
+    }
+    const recView = renderRecordsSubtabHtml(ctx, today);
+    container.innerHTML = `${subtabStickyHtml}${recView.html}`;
+
+    container.querySelectorAll("[data-bill-subtab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        billingState.subTab = btn.getAttribute("data-bill-subtab");
+        ctx.renderActiveTab();
+      });
+    });
+
+    const bindTxListHandlers = () => {
+      const txMap = new Map(
+        (ctx.ledger.activeTransactions || []).map((t) => [t.tx_id, t])
+      );
+      container.querySelectorAll("[data-bill-tx-action]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const tx = txMap.get(btn.getAttribute("data-bill-tx-action"));
+          if (tx) openTxActionModal(ctx, tx);
+        });
+      });
+      container
+        .querySelector("#btn-bill-tx-more")
+        ?.addEventListener("click", () => {
+          billingState.txVisibleCount += TX_BATCH_SIZE;
+          const listEl = container.querySelector("#bill-tx-list");
+          if (listEl) {
+            listEl.innerHTML = renderFilteredTxListHtml(
+              ctx,
+              getFilteredTransactions(ctx)
+            );
+            bindTxListHandlers();
+          }
+        });
+    };
+    bindTxListHandlers();
+
+    container
+      .querySelector("#btn-bill-tx-cycle")
+      ?.addEventListener("click", () => {
+        ctx.openPickerModal({
+          title: "選擇期間",
+          options: [
+            { value: "__ALL__", label: "全部期間" },
+            ...recView.txMonths.map((m) => ({ value: m, label: m })),
+          ],
+          selectedValue: billingState.txCycle,
+          onSelect: (val) => {
+            billingState.txCycle = val;
+            billingState.txVisibleCount = TX_BATCH_SIZE;
+            ctx.renderActiveTab();
+          },
+        });
+      });
+    container
+      .querySelector("#btn-bill-tx-inst")
+      ?.addEventListener("click", () => {
+        ctx.openPickerModal({
+          title: "選擇支付工具",
+          options: recView.instOptions,
+          selectedValue: billingState.txInstrument,
+          onSelect: (val) => {
+            billingState.txInstrument = val;
+            billingState.txVisibleCount = TX_BATCH_SIZE;
+            ctx.renderActiveTab();
+          },
+        });
+      });
+
+    const kwInput = container.querySelector("#bill-tx-kw");
+    if (kwInput) {
+      let isComposing = false;
+      const applyKeywordFilter = (val) => {
+        billingState.txKeyword = val;
+        billingState.txVisibleCount = TX_BATCH_SIZE;
+        const listEl = container.querySelector("#bill-tx-list");
+        const countEl = container.querySelector("#bill-tx-count");
+        if (!listEl || !listEl.isConnected) return;
+        const filtered = getFilteredTransactions(ctx);
+        if (countEl) countEl.textContent = `${filtered.length} 筆`;
+        listEl.innerHTML = renderFilteredTxListHtml(ctx, filtered);
+        bindTxListHandlers();
+      };
+      const scheduleKeywordFilter = (val) => {
+        if (kwDebounceTimer) clearTimeout(kwDebounceTimer);
+        kwDebounceTimer = setTimeout(() => {
+          kwDebounceTimer = null;
+          applyKeywordFilter(val);
+        }, 150);
+      };
+      kwInput.addEventListener("compositionstart", () => {
+        isComposing = true;
+        if (kwDebounceTimer) {
+          clearTimeout(kwDebounceTimer);
+          kwDebounceTimer = null;
+        }
+      });
+      kwInput.addEventListener("compositionend", (e) => {
+        isComposing = false;
+        if (kwDebounceTimer) {
+          clearTimeout(kwDebounceTimer);
+          kwDebounceTimer = null;
+        }
+        applyKeywordFilter(e.target.value);
+      });
+      kwInput.addEventListener("input", (e) => {
+        if (isComposing || e.isComposing) return;
+        scheduleKeywordFilter(e.target.value);
+      });
+    }
+    return;
+  }
+
   const cycleOptions = getCycleOptions(today);
   const selectedCycle =
     billingState.cycleFilter === "__ALL__" ? null : billingState.cycleFilter;
@@ -502,12 +661,32 @@ export function renderBillingTab(container, ctx) {
     (s) => s && s.type === "pass_through_bill"
   );
 
+  const activeTxs = ctx.ledger.activeTransactions || [];
+  const activeTxIdSet = new Set();
+  for (const tx of activeTxs) {
+    if (tx?.tx_id) activeTxIdSet.add(tx.tx_id);
+  }
+
+  const eventsByPlanMap = new Map();
+  for (const ev of ctx.rawStores.installment_events || []) {
+    if (!ev || !ev.plan_id) continue;
+    let list = eventsByPlanMap.get(ev.plan_id);
+    if (!list) {
+      list = [];
+      eventsByPlanMap.set(ev.plan_id, list);
+    }
+    list.push(ev);
+  }
+  for (const list of eventsByPlanMap.values()) {
+    list.sort((a, b) => (a.period_index || 999) - (b.period_index || 999));
+  }
+
   const installmentParentTxIds = new Set(
     ctx.rawStores.installment_plans
       .filter((p) => p && p.status !== "cancelled")
       .map((p) => p.tx_id)
   );
-  const nonInstallmentActiveTxs = ctx.ledger.activeTransactions.filter(
+  const nonInstallmentActiveTxs = activeTxs.filter(
     (tx) => !installmentParentTxIds.has(tx.tx_id)
   );
   const autopayGroups = summarizeAutopayGroups({
@@ -516,25 +695,32 @@ export function renderBillingTab(container, ctx) {
     activeTransactions: nonInstallmentActiveTxs,
     installmentPlans: ctx.rawStores.installment_plans,
     installmentEvents: ctx.rawStores.installment_events,
-    allActiveTransactions: ctx.ledger.activeTransactions,
+    validParentTxIds: activeTxIdSet,
     fxRates: ctx.fxRates,
     cycleKey: selectedCycle,
   });
 
   const cardSummaries = buildCardRewardSummaries(ctx, selectedCycle);
 
-  const activePlans = ctx.rawStores.installment_plans.filter((p) => {
-    if (!p || p.status !== "active") return false;
-    const planEvents = ctx.rawStores.installment_events.filter(
-      (e) => e.plan_id === p.plan_id
-    );
-    return (
-      computeRemainingInstallmentPrincipal([p], planEvents, {
-        asOfDate: today,
-        activeTransactions: ctx.ledger.activeTransactions,
-      }) > 0
-    );
-  });
+  const activePlanEntries = [];
+  for (const p of ctx.rawStores.installment_plans || []) {
+    if (!p || p.status !== "active") continue;
+    if (p.tx_id && !activeTxIdSet.has(p.tx_id)) continue;
+    const planEvents = eventsByPlanMap.get(p.plan_id) || [];
+    const rem = computeRemainingInstallmentPrincipal([p], planEvents, {
+      asOfDate: today,
+      activeTxIdSet,
+      eventsByPlanId: eventsByPlanMap,
+    });
+    if (rem > 0) {
+      let paidCount = 0;
+      for (const ev of planEvents) {
+        if (resolveInstallmentEventStatus(ev, today) === "paid") paidCount += 1;
+      }
+      activePlanEntries.push({ plan: p, planEvents, rem, paidCount });
+    }
+  }
+  const activePlans = activePlanEntries.map((e) => e.plan);
 
   const creditBanks = Object.values(ctx.banksById).filter((b) =>
     Object.values(ctx.cardsById).some(
@@ -550,11 +736,13 @@ export function renderBillingTab(container, ctx) {
       computeBankCreditUsage({
         bank,
         cards: ctx.cardsById,
-        activeTransactions: ctx.ledger.activeTransactions,
+        activeTransactions: activeTxs,
         installmentPlans: ctx.rawStores.installment_plans,
         installmentEvents: ctx.rawStores.installment_events,
         fxRates: ctx.fxRates,
         asOfDate: today,
+        activeTxIdSet,
+        eventsByPlanId: eventsByPlanMap,
       })
     )
     .sort((a, b) => (b.credit_limit ?? -1) - (a.credit_limit ?? -1));
@@ -1024,25 +1212,8 @@ export function renderBillingTab(container, ctx) {
                     .filter(Boolean)
                     .map((t) => [t.tx_id, t])
                 );
-                return activePlans
-                  .map((plan) => {
-                    const planEvents = ctx.rawStores.installment_events
-                      .filter((e) => e.plan_id === plan.plan_id)
-                      .sort(
-                        (a, b) =>
-                          (a.period_index || 999) - (b.period_index || 999)
-                      );
-                    const rem = computeRemainingInstallmentPrincipal(
-                      [plan],
-                      planEvents,
-                      {
-                        asOfDate: today,
-                        activeTransactions: ctx.ledger.activeTransactions,
-                      }
-                    );
-                    const paidCount = planEvents.filter(
-                      (ev) => resolveInstallmentEventStatus(ev, today) === "paid"
-                    ).length;
+                return activePlanEntries
+                  .map(({ plan, planEvents, rem, paidCount }) => {
                     const parentTx = txById.get(plan.tx_id) || null;
                     const merchantTitle =
                       parentTx?.merchant || parentTx?.note || "分期消費";
@@ -1050,8 +1221,14 @@ export function renderBillingTab(container, ctx) {
                       ? ctx.formatCardWithBank(plan.card_id)
                       : plan.card_id;
                     const totalAmt = Number(plan.total_amount || 0);
+                    const planIdSafe = ctx.escapeHtml(plan.plan_id);
+                    const isPlanOpen = billingState.openInstallmentPlanIds.has(
+                      plan.plan_id
+                    );
                     return `
-                      <details class="reg-group inst-plan-details">
+                      <details class="reg-group inst-plan-details" data-plan-id="${planIdSafe}" ${
+                      isPlanOpen ? "open" : ""
+                    }>
                         <summary class="inst-plan-summary">
                           <div class="inst-plan-summary-row1">
                             <span class="inst-plan-merchant">${ctx.escapeHtml(
@@ -1068,34 +1245,13 @@ export function renderBillingTab(container, ctx) {
                             ${ctx.escapeHtml(cName)} · 已結 ${paidCount}/${plan.periods} 期
                           </div>
                         </summary>
-                        <div style="margin-top:6px;border-top:1px solid var(--border);padding-top:4px;">
-                          ${planEvents
-                            .map((ev) => {
-                              const effStatus = resolveInstallmentEventStatus(
-                                ev,
-                                today
-                              );
-                              const dueHint = ev.due_date
-                                ? ` ${ev.due_date.slice(5).replace("-", "/")}`
-                                : "";
-                              const statusBadge =
-                                effStatus === "paid"
-                                  ? '<span class="pill pill-ok">已結清</span>'
-                                  : effStatus === "cancelled"
-                                  ? '<span class="pill">已取消</span>'
-                                  : `<span class="pill">待繳${ctx.escapeHtml(
-                                      dueHint
-                                    )}</span>`;
-                              return `
-                            <div class="list-row" style="padding:4px 0;">
-                              <span class="muted">第 ${ev.period_index ?? "-"} 期（${ctx.escapeHtml(
-                                ev.cycle_key
-                              )}）· NT$${ctx.fmtNum(ev.principal_amount)}</span>
-                              ${statusBadge}
-                            </div>`;
-                            })
-                            .join("")}
-                        </div>
+                        <div data-plan-events="${planIdSafe}" data-rendered="${
+                      isPlanOpen ? "1" : "0"
+                    }" style="margin-top:6px;border-top:1px solid var(--border);padding-top:4px;">${
+                      isPlanOpen
+                        ? renderInstallmentEventsHtml(ctx, planEvents, today)
+                        : ""
+                    }</div>
                       </details>`;
                   })
                   .join("");
@@ -1153,22 +1309,7 @@ export function renderBillingTab(container, ctx) {
     </details>
   `;
 
-  const recView =
-    billingState.subTab === "records" ? renderRecordsSubtabHtml(ctx, today) : null;
-
-  container.innerHTML = `
-    <div class="billing-subtab-sticky">
-      <div class="subtab-bar" role="tablist">
-        <button type="button" class="subtab-btn ${
-          billingState.subTab === "records" ? "active" : ""
-        }" data-bill-subtab="records">消費明細</button>
-        <button type="button" class="subtab-btn ${
-          billingState.subTab === "rewards" ? "active" : ""
-        }" data-bill-subtab="rewards">回饋狀況</button>
-      </div>
-    </div>
-    ${billingState.subTab === "records" ? recView.html : rewardsSubtabHtml}
-  `;
+  container.innerHTML = `${subtabStickyHtml}${rewardsSubtabHtml}`;
 
   container.querySelectorAll("[data-bill-subtab]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1177,79 +1318,6 @@ export function renderBillingTab(container, ctx) {
     });
   });
 
-  if (billingState.subTab === "records") {
-    const bindTxListHandlers = () => {
-      const txMap = new Map(
-        (ctx.ledger.activeTransactions || []).map((t) => [t.tx_id, t])
-      );
-      container.querySelectorAll("[data-bill-tx-action]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const tx = txMap.get(btn.getAttribute("data-bill-tx-action"));
-          if (tx) openTxActionModal(ctx, tx);
-        });
-      });
-      container
-        .querySelector("#btn-bill-tx-more")
-        ?.addEventListener("click", () => {
-          billingState.txVisibleCount += TX_BATCH_SIZE;
-          const listEl = container.querySelector("#bill-tx-list");
-          if (listEl) {
-            listEl.innerHTML = renderFilteredTxListHtml(
-              ctx,
-              getFilteredTransactions(ctx)
-            );
-            bindTxListHandlers();
-          }
-        });
-    };
-    bindTxListHandlers();
-
-    container
-      .querySelector("#btn-bill-tx-cycle")
-      ?.addEventListener("click", () => {
-        ctx.openPickerModal({
-          title: "選擇期間",
-          options: [
-            { value: "__ALL__", label: "全部期間" },
-            ...recView.txMonths.map((m) => ({ value: m, label: m })),
-          ],
-          selectedValue: billingState.txCycle,
-          onSelect: (val) => {
-            billingState.txCycle = val;
-            billingState.txVisibleCount = TX_BATCH_SIZE;
-            ctx.renderActiveTab();
-          },
-        });
-      });
-    container
-      .querySelector("#btn-bill-tx-inst")
-      ?.addEventListener("click", () => {
-        ctx.openPickerModal({
-          title: "選擇支付工具",
-          options: recView.instOptions,
-          selectedValue: billingState.txInstrument,
-          onSelect: (val) => {
-            billingState.txInstrument = val;
-            billingState.txVisibleCount = TX_BATCH_SIZE;
-            ctx.renderActiveTab();
-          },
-        });
-      });
-    container.querySelector("#bill-tx-kw")?.addEventListener("input", (e) => {
-      billingState.txKeyword = e.target.value;
-      billingState.txVisibleCount = TX_BATCH_SIZE;
-      const listEl = container.querySelector("#bill-tx-list");
-      const countEl = container.querySelector("#bill-tx-count");
-      const filtered = getFilteredTransactions(ctx);
-      if (countEl) countEl.textContent = `${filtered.length} 筆`;
-      if (listEl) {
-        listEl.innerHTML = renderFilteredTxListHtml(ctx, filtered);
-        bindTxListHandlers();
-      }
-    });
-    return;
-  }
-
   container.querySelectorAll("details.accordion[data-bill-acc]").forEach((det) => {
     det.addEventListener("toggle", () => {
       const key = det.getAttribute("data-bill-acc");
@@ -1257,6 +1325,29 @@ export function renderBillingTab(container, ctx) {
       else billingState.openAccordions.delete(key);
     });
   });
+
+  container
+    .querySelectorAll("details.inst-plan-details[data-plan-id]")
+    .forEach((det) => {
+      det.addEventListener("toggle", () => {
+        const planId = det.getAttribute("data-plan-id");
+        if (!planId) return;
+        if (det.open) {
+          billingState.openInstallmentPlanIds.add(planId);
+          const bodyEl = det.querySelector("[data-plan-events]");
+          if (bodyEl && bodyEl.getAttribute("data-rendered") !== "1") {
+            bodyEl.innerHTML = renderInstallmentEventsHtml(
+              ctx,
+              eventsByPlanMap.get(planId) || [],
+              today
+            );
+            bodyEl.setAttribute("data-rendered", "1");
+          }
+        } else {
+          billingState.openInstallmentPlanIds.delete(planId);
+        }
+      });
+    });
 
   container.querySelector("#btn-bill-cycle")?.addEventListener("click", () => {
     ctx.openPickerModal({

@@ -911,12 +911,19 @@ export function computeUsedCapFromTransactions({
   cardsById = {},
   fxRates = DEFAULT_FX_RATES,
   filterByRuleScope = false,
+  projectedLedger = null,
 }) {
-  if (!transactions || transactions.length === 0) {
+  if (
+    (!projectedLedger || !Array.isArray(projectedLedger.activeTransactions)) &&
+    (!transactions || transactions.length === 0)
+  ) {
     return { usedSpendTwd: 0, usedRewardTwd: 0, qualifiedTxCount: 0, usedFixedBonusTwd: 0 };
   }
 
-  const { activeTransactions } = projectLedgerState(transactions);
+  const { activeTransactions } =
+    projectedLedger && Array.isArray(projectedLedger.activeTransactions)
+      ? projectedLedger
+      : projectLedgerState(transactions);
   const groupId = rule.cap_group_id || null;
   const cycleToUse = periodCycleType || rule.cap_period || "unlimited";
   const minTx = rule.min_tx_amount ?? 0;
@@ -2673,6 +2680,7 @@ export function computeCardRulesBreakdown({
   fxRates = DEFAULT_FX_RATES,
   anchorDate,
   capGroupLabels = {},
+  projectedLedger = null,
 } = {}) {
   if (!Array.isArray(unitCards) || unitCards.length === 0) {
     return {
@@ -2792,7 +2800,10 @@ export function computeCardRulesBreakdown({
     }
   }
 
-  const { activeTransactions } = projectLedgerState(transactions || []);
+  const { activeTransactions } =
+    projectedLedger && Array.isArray(projectedLedger.activeTransactions)
+      ? projectedLedger
+      : projectLedgerState(transactions || []);
   for (const tx of activeTransactions) {
     if (!tx || !memberIdSet.has(tx.card_id)) continue;
     const kind = tx.transaction_kind;
