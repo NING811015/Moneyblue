@@ -1736,6 +1736,20 @@ input.entry-merchant-input:focus {
   line-height: 1.2;
   padding: 1px 6px;
   border: none;
+  background: #E2E8F0;
+  color: #475569;
+}
+.tx-pills-line .pill-accent {
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+}
+.tx-pills-line .pill-ok {
+  background: #D1FAE5;
+  color: #047857;
+}
+.tx-pills-line .pill-warn {
+  background: #FEF3C7;
+  color: #B45309;
 }
 
 /* Tab 3 Compact Autopay Total Badge */
