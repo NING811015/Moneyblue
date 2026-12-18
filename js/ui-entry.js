@@ -1018,10 +1018,8 @@ export function renderGroupedTxListHtml(
           if (tx.billing_cycle_override) {
             pills.push({ label: `改期 ${tx.billing_cycle_override}`, cls: "pill-warn" });
           }
-          if (tx.is_overseas_acquirer) {
+          if (Boolean(tx.is_overseas_acquirer) && (tx.currency || "TWD") === "TWD") {
             pills.push({ label: "海外收單", cls: "" });
-          } else if (tx.channel_mode === "online") {
-            pills.push({ label: "線上", cls: "" });
           }
 
           return `

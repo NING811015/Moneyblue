@@ -1729,7 +1729,13 @@ input.entry-merchant-input:focus {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
-  margin-top: 4px;
+  margin-top: 2px;
+}
+.tx-pills-line .pill {
+  font-size: 10px;
+  line-height: 1.2;
+  padding: 1px 6px;
+  border: none;
 }
 
 /* Tab 3 Compact Autopay Total Badge */
