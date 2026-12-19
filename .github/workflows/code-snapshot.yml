@@ -1,0 +1,22 @@
+name: Sync Code Snapshot to Drive
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: code-snapshot-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  snapshot:
+    uses: NING811015/snapshot-sync-hub/.github/workflows/sync-snapshot.yml@main
+    with:
+      project_id: Moneyblue
+      hub_repo: NING811015/snapshot-sync-hub
+      hub_ref: main
+    secrets:
+      SNAPSHOT_ENDPOINT: ${{ secrets.SNAPSHOT_ENDPOINT }}
+      SNAPSHOT_TOKEN: ${{ secrets.SNAPSHOT_TOKEN }}

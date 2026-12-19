@@ -67,3 +67,8 @@ desktop.ini
 *.tmp
 *.bak
 ~$*
+
+# Local spec, migration scripts & tests (keep local only)
+SPEC.md
+scripts/
+tests/
