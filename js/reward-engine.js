@@ -887,11 +887,80 @@ function doesLedgerTxMatchCumulativeScope(tx, rule) {
     }
   }
 
-  if (tx.merchant && Array.isArray(rule.excluded_merchants) && rule.excluded_merchants.length > 0) {
-    const qInfo = buildMerchantQueryVariants(tx.merchant, []);
-    if (hitsDirectionalExcludedMerchant(qInfo.variants, rule.excluded_merchants)) {
+  // Payment channel & excluded payment channel filtering
+  const txPayRaw = tx.payment_channel ? String(tx.payment_channel).trim() : "";
+  const txPayLower = txPayRaw.toLowerCase();
+  const excludedChannels = Array.isArray(rule.excluded_payment_channels)
+    ? rule.excluded_payment_channels
+    : [];
+  const ruleChannels = Array.isArray(rule.payment_channels)
+    ? rule.payment_channels
+    : [];
+
+  if (txPayLower && excludedChannels.length > 0) {
+    if (
+      excludedChannels.some(
+        (ex) => String(ex).trim().toLowerCase() === txPayLower
+      )
+    ) {
       return false;
     }
+  }
+  if (txPayLower && ruleChannels.length > 0) {
+    const isDirect = isDirectCardChannel(txPayRaw);
+    const matchesChannel = isDirect
+      ? ruleChannels.some((pc) => isDirectCardChannel(pc))
+      : ruleChannels.some((pc) => {
+          const pcLower = String(pc).trim().toLowerCase();
+          return (
+            pcLower === txPayLower ||
+            pcLower === "行動支付" ||
+            (pcLower === "第三方支付" &&
+              THIRD_PARTY_PAYMENT_CHANNELS.some(
+                (tp) => tp.toLowerCase() === txPayLower
+              ))
+          );
+        });
+    if (!matchesChannel) return false;
+  }
+
+  // Channel tag & excluded channel tag filtering (when tx carries channel_tag)
+  if (tx.channel_tag) {
+    if (
+      Array.isArray(rule.excluded_channel_tags) &&
+      rule.excluded_channel_tags.includes(tx.channel_tag)
+    ) {
+      return false;
+    }
+    const ruleTags = resolveEffectiveRulesChannelTags(rule);
+    if (
+      ruleTags.length > 0 &&
+      !ruleTags.includes("一般消費") &&
+      !ruleTags.includes(tx.channel_tag)
+    ) {
+      return false;
+    }
+  }
+
+  // Merchant exclusion (directional) & whitelist keyword filtering
+  const txMerchantInfo = tx.merchant ? buildMerchantQueryVariants(tx.merchant, []) : null;
+  if (
+    txMerchantInfo &&
+    Array.isArray(rule.excluded_merchants) &&
+    rule.excluded_merchants.length > 0
+  ) {
+    if (hitsDirectionalExcludedMerchant(txMerchantInfo.variants, rule.excluded_merchants)) {
+      return false;
+    }
+  }
+  if (Array.isArray(rule.merchant_keywords) && rule.merchant_keywords.length > 0) {
+    if (!txMerchantInfo || txMerchantInfo.variants.length === 0) {
+      return false;
+    }
+    const hitWhitelist = rule.merchant_keywords.some((kw) =>
+      matchMerchantKeyword(txMerchantInfo.variants, kw, MERCHANT_DISAMBIGUATION)
+    );
+    if (!hitWhitelist) return false;
   }
 
   return true;
@@ -1242,6 +1311,39 @@ export function calculateRuleReward({
     warnings.push("規則尚未查證，請核對官網條款");
   }
 
+  // Quota exhausted (official announcement ended early, distinct from normal expiry/inactive)
+  if (rule.quota_exhausted) {
+    const dateSuffix = rule.quota_exhausted_at ? `（${rule.quota_exhausted_at}）` : "";
+    warnings.push(`官方公告已額滿${dateSuffix}`);
+    return {
+      matched: true,
+      quota_exhausted: true,
+      quota_exhausted_at: rule.quota_exhausted_at ?? null,
+      is_rate_only: isRateOnly,
+      rule_id: rule.rule_id,
+      card_id: card.card_id,
+      plan_name: rule.plan_name,
+      category: rule.category || "general",
+      verified_at: rule.verified_at ?? null,
+      source_url: rule.source_url ?? null,
+      is_stackable_independent: Boolean(rule.is_stackable_independent),
+      matched_keywords: match.matchedKeywords || [],
+      keyword_matched: Boolean(match.keywordMatched),
+      required_payment_channels: match.requiredPaymentChannels || [],
+      effective_total_rate: 0,
+      estimated_fx_fee_rate: estimatedFxFeeRate,
+      net_rate: Math.round((0 - estimatedFxFeeRate) * 100) / 100,
+      min_tx_hint: null,
+      rate_only_condition_label: null,
+      amount_twd: amountTwd,
+      exact_reward_twd: isRateOnly ? null : 0,
+      reward_twd: isRateOnly ? null : 0,
+      estimated_fx_fee_twd: estimatedFxFeeTwd,
+      net_reward_twd: isRateOnly ? null : 0 - estimatedFxFeeTwd,
+      warnings,
+    };
+  }
+
   // reference_only rules do NOT enter calculation or ranking; attach as reference badge only
   if (rule.reference_only) {
     return {
@@ -1336,6 +1438,7 @@ export function calculateRuleReward({
       transactions,
       cardsById: cardsById || { [card.card_id]: card },
       fxRates,
+      filterByRuleScope: Boolean(rule.cap_is_isolated),
     });
     usedInPeriod =
       params.cap_type === "reward"

@@ -2012,11 +2012,83 @@ function openAddCardModal(ctx) {
 
 function openPastePatchModal(ctx) {
   let latestMerged = null;
+
+  const runPreview = () => {
+    const box = document.getElementById("patch-preview-box");
+    const rawText =
+      document.getElementById("patch-json-input")?.value?.trim() || "";
+    if (!rawText) {
+      if (box)
+        box.innerHTML = `<div class="callout callout-warn">請先貼上補丁 JSON 內容或選擇檔案。</div>`;
+      latestMerged = null;
+      return;
+    }
+    try {
+      const payload = JSON.parse(rawText);
+      const existingData = {
+        banks: ctx.banksById,
+        cards: ctx.cardsById,
+        rules: ctx.rulesById,
+        sub_accounts: ctx.subAccountsById,
+        meta: ctx.seedMeta,
+      };
+      const diff = validateAndBuildPatchDiff(existingData, payload);
+      if (!diff.valid) {
+        latestMerged = null;
+        if (box) {
+          box.innerHTML = `<div class="callout callout-danger">${diff.errors
+            .map((err) => `<div>• ${ctx.escapeHtml(err)}</div>`)
+            .join("")}</div>`;
+        }
+        return;
+      }
+      latestMerged = diff.merged;
+      const tableNames = ["banks", "cards", "rules", "sub_accounts"];
+      const rowsHtml = tableNames
+        .map((t) => {
+          const addItems = diff.added[t] || [];
+          const updItems = diff.updated[t] || [];
+          if (addItems.length === 0 && updItems.length === 0) return "";
+          const addNames = addItems.map((x) => x.label).join("、");
+          const updNames = updItems.map((x) => x.label).join("、");
+          return `
+                  <li class="audit-item">
+                    <strong>${ctx.escapeHtml(STORE_LABELS[t] || t)}</strong>
+                    <div>新增 ${addItems.length}${
+            addNames ? `（${ctx.escapeHtml(addNames)}）` : ""
+          }｜更新 ${updItems.length}${
+            updNames ? `（${ctx.escapeHtml(updNames)}）` : ""
+          }</div>
+                  </li>`;
+        })
+        .filter(Boolean)
+        .join("");
+
+      if (box) {
+        box.innerHTML = rowsHtml
+          ? `<div class="callout callout-info" style="margin-top:0;">驗證通過！可點擊「套用補丁」寫入本機資料庫。</div><ul class="audit-list">${rowsHtml}</ul>`
+          : `<div class="callout callout-warn">無新增或異動項目（或僅包含 meta 異動）。</div>`;
+      }
+    } catch (err) {
+      latestMerged = null;
+      if (box) {
+        box.innerHTML = `<div class="callout callout-danger">JSON 解析失敗：${ctx.escapeHtml(
+          err.message
+        )}</div>`;
+      }
+    }
+  };
+
   ctx.openModal({
     title: "貼上規則補丁 (JSON)",
     bodyHtml: `
       <div class="muted" style="margin-bottom:6px;">
-        貼上局部 JSON 補丁（可含 <code>banks</code>、<code>cards</code>、<code>rules</code>、<code>sub_accounts</code>、<code>meta</code>），系統將先預覽新增與更新清單再套用。
+        上傳或貼上局部 JSON 補丁（可含 <code>banks</code>、<code>cards</code>、<code>rules</code>、<code>sub_accounts</code>、<code>meta</code>），系統將先預覽新增與更新清單再套用。
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap;">
+        <label class="btn btn-sm" for="patch-json-file">選擇 JSON 檔</label>
+        <input id="patch-json-file" type="file" accept=".json,application/json" style="display:none;" />
+        <span id="patch-json-file-name" class="muted" style="font-size:12px;"></span>
       </div>
       <div class="field">
         <label for="patch-json-input">補丁 JSON 內容</label>
@@ -2029,71 +2101,7 @@ function openPastePatchModal(ctx) {
       {
         label: "預覽差異",
         className: "btn",
-        onClick: () => {
-          const box = document.getElementById("patch-preview-box");
-          const rawText =
-            document.getElementById("patch-json-input")?.value?.trim() || "";
-          if (!rawText) {
-            if (box)
-              box.innerHTML = `<div class="callout callout-warn">請先貼上補丁 JSON 內容。</div>`;
-            latestMerged = null;
-            return;
-          }
-          try {
-            const payload = JSON.parse(rawText);
-            const existingData = {
-              banks: ctx.banksById,
-              cards: ctx.cardsById,
-              rules: ctx.rulesById,
-              sub_accounts: ctx.subAccountsById,
-              meta: ctx.seedMeta,
-            };
-            const diff = validateAndBuildPatchDiff(existingData, payload);
-            if (!diff.valid) {
-              latestMerged = null;
-              if (box) {
-                box.innerHTML = `<div class="callout callout-danger">${diff.errors
-                  .map((err) => `<div>• ${ctx.escapeHtml(err)}</div>`)
-                  .join("")}</div>`;
-              }
-              return;
-            }
-            latestMerged = diff.merged;
-            const tableNames = ["banks", "cards", "rules", "sub_accounts"];
-            const rowsHtml = tableNames
-              .map((t) => {
-                const addItems = diff.added[t] || [];
-                const updItems = diff.updated[t] || [];
-                if (addItems.length === 0 && updItems.length === 0) return "";
-                const addNames = addItems.map((x) => x.label).join("、");
-                const updNames = updItems.map((x) => x.label).join("、");
-                return `
-                  <li class="audit-item">
-                    <strong>${ctx.escapeHtml(STORE_LABELS[t] || t)}</strong>
-                    <div>新增 ${addItems.length}${
-                  addNames ? `（${ctx.escapeHtml(addNames)}）` : ""
-                }｜更新 ${updItems.length}${
-                  updNames ? `（${ctx.escapeHtml(updNames)}）` : ""
-                }</div>
-                  </li>`;
-              })
-              .filter(Boolean)
-              .join("");
-
-            if (box) {
-              box.innerHTML = rowsHtml
-                ? `<div class="callout callout-info" style="margin-top:0;">驗證通過！可點擊「套用補丁」寫入本機資料庫。</div><ul class="audit-list">${rowsHtml}</ul>`
-                : `<div class="callout callout-warn">無新增或異動項目（或僅包含 meta 異動）。</div>`;
-            }
-          } catch (err) {
-            latestMerged = null;
-            if (box) {
-              box.innerHTML = `<div class="callout callout-danger">JSON 解析失敗：${ctx.escapeHtml(
-                err.message
-              )}</div>`;
-            }
-          }
-        },
+        onClick: runPreview,
       },
       {
         label: "套用補丁",
@@ -2111,6 +2119,30 @@ function openPastePatchModal(ctx) {
         },
       },
     ],
+  });
+
+  const fileInput = document.getElementById("patch-json-file");
+  const fileNameEl = document.getElementById("patch-json-file-name");
+  fileInput?.addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (fileNameEl) fileNameEl.textContent = file.name;
+    try {
+      const text = await file.text();
+      const ta = document.getElementById("patch-json-input");
+      if (ta) ta.value = text;
+      runPreview();
+    } catch (err) {
+      latestMerged = null;
+      const box = document.getElementById("patch-preview-box");
+      if (box) {
+        box.innerHTML = `<div class="callout callout-danger">讀取檔案失敗：${ctx.escapeHtml(
+          err.message
+        )}</div>`;
+      }
+    } finally {
+      e.target.value = "";
+    }
   });
 }
 

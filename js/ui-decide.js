@@ -251,7 +251,11 @@ function openCardDetailModal(ctx, card, item, txDate) {
         }
         <div>
           海外刷退手續費：${
-            card.fx_refund_fee_back === false ? "不退還 1.5% 手續費" : "依銀行規定"
+            card.fx_refund_fee_back === true
+              ? "退還 1.5% 手續費"
+              : card.fx_refund_fee_back === false
+              ? "不退還 1.5% 手續費"
+              : "未知"
           }
           ${card.notes ? ` · ${ctx.escapeHtml(card.notes)}` : ""}
         </div>
