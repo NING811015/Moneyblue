@@ -267,48 +267,58 @@ function normalizeSubAccountRecord(sa, migratedAt) {
 
 function normalizeRuleRecord(ruleId, rule, cards, migratedAt, collectors = {}) {
   const capScope = rule.cap_scope ?? null;
-  let capGroupId = rule.cap_group_id ?? null;
-  let capGroupTentative = Boolean(rule.cap_group_tentative);
+  const rawCapGroupId =
+    typeof rule.cap_group_id === "string" && rule.cap_group_id.trim()
+      ? rule.cap_group_id.trim()
+      : null;
+  const hasExplicitCapGroup =
+    Boolean(rawCapGroupId) && !rawCapGroupId.startsWith("tentative_bank:");
+  let capGroupId = rawCapGroupId;
+  let capGroupTentative = hasExplicitCapGroup
+    ? false
+    : Boolean(rule.cap_group_tentative);
   let needsReview = Boolean(rule.needs_review);
   let reviewReason = rule.review_reason || null;
 
-  if (capScope === "per_card") {
-    capGroupId = null;
-    capGroupTentative = false;
-  } else if (capScope === "per_group") {
-    if (rule.switch_group_id) {
-      capGroupId = rule.switch_group_id;
-      capGroupTentative = false;
-    } else {
+  if (!hasExplicitCapGroup) {
+    if (capScope === "per_card") {
       capGroupId = null;
+      capGroupTentative = false;
+    } else if (capScope === "per_group") {
+      if (rule.switch_group_id) {
+        capGroupId = rule.switch_group_id;
+        capGroupTentative = false;
+      } else {
+        capGroupId = null;
+        needsReview = true;
+        reviewReason = appendReason(
+          reviewReason,
+          "cap_scope 為 per_group 但缺少已確認的 switch_group_id，無法自動映射共用群組"
+        );
+      }
+    } else if (capScope === "per_bank") {
+      const bankIds = Array.from(
+        new Set(
+          (rule.card_ids || [])
+            .map((cid) => cards[cid]?.bank_id)
+            .filter(Boolean)
+        )
+      );
+      const bankKey = bankIds.length === 1 ? bankIds[0] : "multi";
+      capGroupId = `tentative_bank:${bankKey}`;
+      capGroupTentative = true;
       needsReview = true;
       reviewReason = appendReason(
         reviewReason,
-        "cap_scope 為 per_group 但缺少已確認的 switch_group_id，無法自動映射共用群組"
+        `依 cap_scope=per_bank 建立暫定群組 ${capGroupId}，尚未查證是否確為銀行歸戶共用`
       );
+      collectors.tentativeBankGroups?.push({
+        rule_id: ruleId,
+        plan_name: rule.plan_name,
+        cap_group_id: capGroupId,
+        card_ids: rule.card_ids || [],
+      });
     }
-  } else if (capScope === "per_bank") {
-    const bankIds = Array.from(
-      new Set(
-        (rule.card_ids || [])
-          .map((cid) => cards[cid]?.bank_id)
-          .filter(Boolean)
-      )
-    );
-    const bankKey = bankIds.length === 1 ? bankIds[0] : "multi";
-    capGroupId = `tentative_bank:${bankKey}`;
-    capGroupTentative = true;
-    needsReview = true;
-    reviewReason = appendReason(
-      reviewReason,
-      `依 cap_scope=per_bank 建立暫定群組 ${capGroupId}，尚未查證是否確為銀行歸戶共用`
-    );
-    collectors.tentativeBankGroups?.push({
-      rule_id: ruleId,
-      plan_name: rule.plan_name,
-      cap_group_id: capGroupId,
-      card_ids: rule.card_ids || [],
-    });
   }
 
   const existingVerifiedAt = rule.verified_at ?? null;
