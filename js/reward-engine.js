@@ -10,6 +10,7 @@ import {
   MOBILE_PAYMENT_CHANNELS,
   NON_GENERAL_CHANNEL_TAGS,
   PAYMENT_CHANNEL_BANK_RESTRICTIONS,
+  RESERVED_AUTO_TOPUP_CHANNELS,
   STANDARD_REGIONS,
   THIRD_PARTY_PAYMENT_CHANNELS,
   TICKET_BRAND_TO_TOPUP_CHANNEL,
@@ -555,6 +556,7 @@ export function doesRuleMatchTransaction(
     merchant = "",
     isAutoTopup = false,
     ticketBrand = null,
+    allowMobileFallback = false,
     twCalendarOverrides = DEFAULT_TW_CALENDAR_OVERRIDES,
     merchantCatalog = [],
     merchantDisambiguation = MERCHANT_DISAMBIGUATION,
@@ -776,6 +778,20 @@ export function doesRuleMatchTransaction(
     if (!allowsDirect) {
       if (merchantLower && keywordMatched) {
         requiredPaymentChannels = extractCanonicalMobileChannels(ruleChannels);
+      } else if (
+        allowMobileFallback &&
+        merchantLower &&
+        !isAutoTopup &&
+        rule.category !== "auto_topup"
+      ) {
+        const mobileCandidates = extractCanonicalMobileChannels(ruleChannels).filter(
+          (ch) => !RESERVED_AUTO_TOPUP_CHANNELS.includes(ch)
+        );
+        if (mobileCandidates.length > 0) {
+          requiredPaymentChannels = mobileCandidates;
+        } else {
+          return { matched: false, reason: "channel_mismatch" };
+        }
       } else if (isAutoTopup && rule.category === "auto_topup") {
         requiredPaymentChannels = [];
       } else {
@@ -1227,6 +1243,7 @@ export function calculateRuleReward({
   merchant = "",
   isAutoTopup = false,
   ticketBrand = null,
+  allowMobileFallback = false,
   isInstallment = false,
   installmentPeriods = 1,
   fxRates = DEFAULT_FX_RATES,
@@ -1253,6 +1270,7 @@ export function calculateRuleReward({
     merchant,
     isAutoTopup,
     ticketBrand,
+    allowMobileFallback,
     twCalendarOverrides,
     merchantCatalog,
     merchantDisambiguation,
@@ -2205,6 +2223,7 @@ export function evaluateCardRecommendations({
   merchant = "",
   isAutoTopup = false,
   ticketBrand = null,
+  allowMobileFallback = false,
   isInstallment = false,
   installmentPeriods = 1,
   roundingMode = "floor",
@@ -2214,7 +2233,8 @@ export function evaluateCardRecommendations({
   const hasMerchantQuery = Boolean(normalizeMerchantText(merchant));
   const isRateOnly = amount === null || amount === undefined || amount === "";
 
-  for (const card of Object.values(cards)) {
+  const runCardLoop = (useMobileFallback) => {
+    for (const card of Object.values(cards)) {
     if (!card || card.status !== "active") continue;
     const bank = banks[card.bank_id] || null;
 
@@ -2282,6 +2302,7 @@ export function evaluateCardRecommendations({
           merchant,
           isAutoTopup,
           ticketBrand,
+          allowMobileFallback: useMobileFallback,
           isInstallment,
           installmentPeriods,
           fxRates,
@@ -2502,6 +2523,20 @@ export function evaluateCardRecommendations({
 
     const uRes = evaluatePartition(unverifiedRules);
     if (uRes) unverifiedList.push(uRes);
+  }
+  };
+
+  runCardLoop(false);
+  if (
+    allowMobileFallback &&
+    verifiedList.length === 0 &&
+    hasMerchantQuery &&
+    !isAutoTopup &&
+    paymentChannel &&
+    isDirectCardChannel(paymentChannel)
+  ) {
+    unverifiedList.length = 0;
+    runCardLoop(true);
   }
 
   // Sort: in rate-only mode -> net_rate desc -> keyword_matched -> effective_total_rate desc

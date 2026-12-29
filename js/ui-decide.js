@@ -484,6 +484,8 @@ function renderDecideResultsHtml(ctx) {
         paymentChannel: decideState.isAutoTopup
           ? null
           : decideState.selectedMobileChannel || "實體卡",
+        allowMobileFallback:
+          !decideState.isAutoTopup && !decideState.selectedMobileChannel,
         channelMode: decideState.isAutoTopup ? "physical" : decideState.channelMode,
         isOverseasAcquirer: decideState.isAutoTopup
           ? false
