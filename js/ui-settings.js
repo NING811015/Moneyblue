@@ -657,13 +657,6 @@ function renderRegistrationBoard(ctx) {
 
   const allItems = [...displayEntries, ...monthlyCondItems];
 
-  const isDone = (it) =>
-    it.kind === "monthly_condition"
-      ? it.checked
-      : it.kind === "reg_group"
-      ? it.items.every((x) => Boolean(x.status?.eligible))
-      : Boolean(it.status?.eligible);
-
   const getSortName = (it) =>
     it.kind === "monthly_condition"
       ? it.actionTitle
@@ -671,11 +664,55 @@ function renderRegistrationBoard(ctx) {
       ? it.groupName
       : it.rule.plan_name;
 
-  allItems.sort((a, b) => {
+  const isPendingItem = (it) => {
+    if (it.kind === "monthly_condition") return !it.checked;
+    if (it.kind === "reg_group") {
+      return it.items.some(
+        (x) =>
+          !x.status?.eligible &&
+          !x.status?.limitReached &&
+          !x.status?.occupiedByOtherCard
+      );
+    }
+    return (
+      !it.status?.eligible &&
+      !it.status?.limitReached &&
+      !it.status?.occupiedByOtherCard
+    );
+  };
+
+  // Completed bucket priority: 0 = completed (已登錄 / 已達成 / 全滿群組), 1 = blocked (上限已滿 / 他卡已登)
+  const getCompletedRank = (it) => {
+    if (it.kind === "monthly_condition") return it.checked ? 0 : 1;
+    if (it.kind === "reg_group") {
+      return it.items.some((x) => Boolean(x.status?.eligible)) ? 0 : 1;
+    }
+    return Boolean(it.status?.eligible) ? 0 : 1;
+  };
+
+  // Group child priority: 0 = 未登錄, 1 = 已登錄, 2 = 上限已滿 / 他卡已登
+  const getChildRank = (child) => {
+    if (child.status?.eligible) return 1;
+    if (child.status?.limitReached || child.status?.occupiedByOtherCard) return 2;
+    return 0;
+  };
+
+  const pendingItems = [];
+  const completedItems = [];
+  for (const it of allItems) {
+    if (isPendingItem(it)) pendingItems.push(it);
+    else completedItems.push(it);
+  }
+
+  pendingItems.sort((a, b) => {
     if (a.tier !== b.tier) return a.tier - b.tier;
-    const aDone = isDone(a);
-    const bDone = isDone(b);
-    if (aDone !== bDone) return aDone ? 1 : -1;
+    return String(getSortName(a)).localeCompare(String(getSortName(b)), "zh-Hant");
+  });
+
+  completedItems.sort((a, b) => {
+    const rA = getCompletedRank(a);
+    const rB = getCompletedRank(b);
+    if (rA !== rB) return rA - rB;
     return String(getSortName(a)).localeCompare(String(getSortName(b)), "zh-Hant");
   });
 
@@ -694,7 +731,6 @@ function renderRegistrationBoard(ctx) {
 
   const buildRegMetaParts = (entry) => {
     const { status, cycle, scope } = entry;
-    const blocked = Boolean(status.occupiedByOtherCard || status.limitReached);
     const cycleLabel = getRegistrationCycleLabel(cycle);
     const scopeLabel =
       scope === "per_bank"
@@ -706,41 +742,19 @@ function renderRegistrationBoard(ctx) {
       status.maxSuccessPerYear !== null
         ? `年度 ${status.countThisYear}/${status.maxSuccessPerYear}`
         : `年度 ${status.countThisYear} 次`;
-    const metaParts = [cycleLabel, scopeLabel, yearInfo];
-    if (status.warning && blocked) metaParts.push(status.warning);
-    return metaParts;
+    return [cycleLabel, scopeLabel, yearInfo];
   };
 
-  const tierTitles = {
-    0: "🔄 上期登錄／待辦條件",
-    1: "✨ 新增的活動",
-    2: "📋 其他活動",
-  };
   const newRuleIds = Array.from(
     new Set(
       visibleEntries.filter((e) => e.isNewRule).map((e) => e.rule.rule_id)
     )
   );
 
-  let html = "";
-  let lastTier = -1;
-  for (const item of allItems) {
-    if (item.tier !== lastTier) {
-      lastTier = item.tier;
-      html += `
-        <div class="section-title" style="margin-top:8px;">
-          <span>${tierTitles[item.tier]}</span>
-          ${
-            item.tier === 1 && newRuleIds.length > 0
-              ? `<button type="button" class="btn btn-xs" id="btn-ack-new-regs">全部標記已閱</button>`
-              : ""
-          }
-        </div>`;
-    }
-
+  const renderBoardItem = (item) => {
     if (item.kind === "monthly_condition") {
       const done = item.checked;
-      html += `
+      return `
         <div class="reg-row-3line ${done ? "dimmed" : ""}">
           <div class="reg-3line-body">
             <div class="reg-3line-card">${ctx.escapeHtml(item.cardLabel)}</div>
@@ -756,7 +770,6 @@ function renderRegistrationBoard(ctx) {
             )}" aria-label="維護 ${ctx.escapeHtml(item.actionTitle)}">✏️</button>
           </div>
         </div>`;
-      continue;
     }
 
     if (item.kind === "reg_group") {
@@ -765,6 +778,7 @@ function renderRegistrationBoard(ctx) {
       const isGroupOpen = settingsState.openRegGroups.has(groupKey);
       const doneCount = item.items.filter((x) => Boolean(x.status?.eligible)).length;
       const allDone = doneCount === item.items.length;
+      const isGroupDimmed = !isPendingItem(item);
       const registrableCount = item.items.filter(
         (x) =>
           !x.status?.eligible &&
@@ -772,11 +786,19 @@ function renderRegistrationBoard(ctx) {
           !x.status?.limitReached &&
           Boolean(x.status?.periodKey)
       ).length;
-      const sortedChildren = [...item.items].sort((a, b) =>
-        String(a.rule.plan_name).localeCompare(String(b.rule.plan_name), "zh-Hant")
-      );
-      html += `
-        <details class="reg-group" data-reg-group-key="${ctx.escapeHtml(groupKey)}" ${
+      const sortedChildren = [...item.items].sort((a, b) => {
+        const rA = getChildRank(a);
+        const rB = getChildRank(b);
+        if (rA !== rB) return rA - rB;
+        return String(a.rule.plan_name).localeCompare(
+          String(b.rule.plan_name),
+          "zh-Hant"
+        );
+      });
+      return `
+        <details class="reg-group-row ${
+          isGroupDimmed ? "dimmed" : ""
+        }" data-reg-group-key="${ctx.escapeHtml(groupKey)}" ${
         isGroupOpen ? "open" : ""
       }>
           <summary class="reg-group-summary">
@@ -791,7 +813,7 @@ function renderRegistrationBoard(ctx) {
               <span class="pill ${allDone ? "pill-ok" : "pill-warn"}">已登 ${doneCount}/${
         item.items.length
       }</span>
-              <span class="muted">▾</span>
+              <span class="reg-group-caret muted">▾</span>
             </div>
           </summary>
           <div class="reg-group-children">
@@ -833,7 +855,6 @@ function renderRegistrationBoard(ctx) {
               .join("")}
           </div>
         </details>`;
-      continue;
     }
 
     const { rule, targetCard, status, cardLabel, isNewRule } = item;
@@ -841,7 +862,7 @@ function renderRegistrationBoard(ctx) {
     const blocked = Boolean(status.occupiedByOtherCard || status.limitReached);
     const metaParts = buildRegMetaParts(item);
 
-    html += `
+    return `
       <div class="reg-row-3line ${done || blocked ? "dimmed" : ""}">
         <div class="reg-3line-body">
           <div class="reg-3line-card">
@@ -860,6 +881,38 @@ function renderRegistrationBoard(ctx) {
     )}" aria-label="維護 ${ctx.escapeHtml(rule.plan_name)}">✏️</button>
         </div>
       </div>`;
+  };
+
+  let html = `
+    <div class="section-title" style="margin-top:4px;">
+      <span>待處理${pendingItems.length > 0 ? `（${pendingItems.length} 項）` : ""}</span>
+      ${
+        newRuleIds.length > 0
+          ? `<button type="button" class="btn btn-xs" id="btn-ack-new-regs">全部標記已閱</button>`
+          : ""
+      }
+    </div>
+    ${
+      pendingItems.length > 0
+        ? `<div>${pendingItems.map(renderBoardItem).join("")}</div>`
+        : `<div class="muted" style="padding:4px 0 8px;">本期需登錄活動皆已完成。</div>`
+    }
+  `;
+
+  if (completedItems.length > 0) {
+    const isCompletedOpen = settingsState.openRegGroups.has("__completed__");
+    html += `
+      <details class="reg-group" data-reg-group-key="__completed__" ${
+      isCompletedOpen ? "open" : ""
+    } style="margin-top:10px;">
+        <summary class="reg-group-summary">
+          <span>已完成／上限已滿（${completedItems.length} 項）</span>
+          <span class="reg-group-caret muted">▾</span>
+        </summary>
+        <div class="reg-group-children">
+          ${completedItems.map(renderBoardItem).join("")}
+        </div>
+      </details>`;
   }
 
   if (ignoredEntries.length > 0) {
@@ -870,7 +923,7 @@ function renderRegistrationBoard(ctx) {
     } style="margin-top:10px;">
         <summary class="reg-group-summary">
           <span>已隱藏活動（${ignoredEntries.length} 項）</span>
-          <span class="muted">▾</span>
+          <span class="reg-group-caret muted">▾</span>
         </summary>
         <div class="reg-group-children">
           ${ignoredEntries
@@ -4118,7 +4171,7 @@ export function renderSettingsTab(container, ctx) {
 
   // Preserve open state of registration groups across re-renders
   container
-    .querySelectorAll("details.reg-group[data-reg-group-key]")
+    .querySelectorAll("details[data-reg-group-key]")
     .forEach((det) => {
       det.addEventListener("toggle", () => {
         const key = det.getAttribute("data-reg-group-key");

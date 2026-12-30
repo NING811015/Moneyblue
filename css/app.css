@@ -834,6 +834,13 @@ details.accordion[open] > summary.acc-summary::after {
   margin-bottom: 8px;
   background: var(--surface);
 }
+.reg-group-row {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+.reg-group-row:last-child {
+  border-bottom: none;
+}
 .reg-group-summary {
   display: flex;
   align-items: center;
@@ -842,13 +849,25 @@ details.accordion[open] > summary.acc-summary::after {
   cursor: pointer;
   list-style: none;
 }
+.reg-group-summary::marker,
 .reg-group-summary::-webkit-details-marker {
   display: none;
 }
+.reg-group-caret {
+  width: 28px;
+  display: inline-flex;
+  justify-content: center;
+  flex-shrink: 0;
+}
 .reg-group-children {
+  background: var(--surface-2);
+  border-radius: 8px;
+  padding: 4px 10px;
   margin-top: 8px;
-  padding-top: 6px;
-  border-top: 1px solid var(--border);
+}
+.reg-row-3line.dimmed,
+.reg-group-row.dimmed > .reg-group-summary {
+  opacity: 0.62;
 }
 
 /* Lists & Audit */
