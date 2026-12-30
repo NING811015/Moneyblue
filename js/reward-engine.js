@@ -411,13 +411,18 @@ function extractCanonicalMobileChannels(ruleChannels = []) {
 /**
  * Resolves merchant query variants (normalized lowercase string + optional catalog canonical/aliases).
  */
-function buildMerchantQueryVariants(merchant, merchantCatalog = []) {
+function buildMerchantQueryVariants(
+  merchant,
+  merchantCatalog = [],
+  disambiguationMap = MERCHANT_DISAMBIGUATION
+) {
   const norm = normalizeMerchantText(merchant).toLowerCase();
-  if (!norm) return [];
+  if (!norm) return { primary: "", variants: [], exactCatalogEntry: null };
   const variants = new Set([norm]);
   let exactCatalogEntry = null;
 
   if (Array.isArray(merchantCatalog) && merchantCatalog.length > 0) {
+    // 1) Exact match against canonical or aliases
     for (const item of merchantCatalog) {
       if (!item?.canonical) continue;
       const canLower = normalizeMerchantText(item.canonical).toLowerCase();
@@ -431,6 +436,37 @@ function buildMerchantQueryVariants(merchant, merchantCatalog = []) {
           if (al) variants.add(al);
         }
         break;
+      }
+    }
+
+    // 2) Directional contains fallback ONLY (query contains catalog token; never reverse),
+    //    protected by merchant_disambiguation, choosing the longest matched token.
+    if (!exactCatalogEntry) {
+      let bestItem = null;
+      let bestLen = 0;
+      for (const item of merchantCatalog) {
+        if (!item?.canonical) continue;
+        const canLower = normalizeMerchantText(item.canonical).toLowerCase();
+        const aliasesLower = (item.aliases || [])
+          .map((a) => normalizeMerchantText(a).toLowerCase())
+          .filter(Boolean);
+        for (const tok of [canLower, ...aliasesLower]) {
+          if (!tok || tok.length <= bestLen) continue;
+          if (isDisambiguatedConflict([norm], tok, disambiguationMap)) continue;
+          if (textContainsWord(norm, tok)) {
+            bestLen = tok.length;
+            bestItem = item;
+          }
+        }
+      }
+      if (bestItem) {
+        exactCatalogEntry = bestItem;
+        const canLower = normalizeMerchantText(bestItem.canonical).toLowerCase();
+        if (canLower) variants.add(canLower);
+        for (const al of bestItem.aliases || []) {
+          const alLower = normalizeMerchantText(al).toLowerCase();
+          if (alLower) variants.add(alLower);
+        }
       }
     }
   }
@@ -697,9 +733,29 @@ export function doesRuleMatchTransaction(
   const merchantTrimmed = normalizeMerchantText(merchant);
   const merchantLower = merchantTrimmed.toLowerCase();
   const queryInfo = merchantLower
-    ? buildMerchantQueryVariants(merchantTrimmed, merchantCatalog)
+    ? buildMerchantQueryVariants(
+        merchantTrimmed,
+        merchantCatalog,
+        merchantDisambiguation
+      )
     : { primary: "", variants: [], exactCatalogEntry: null };
   const queryVariants = queryInfo.variants;
+  const catalogEntry = queryInfo.exactCatalogEntry || null;
+
+  const rawSupportedMerchantChannels = Array.isArray(
+    catalogEntry?.supported_payment_channels
+  )
+    ? catalogEntry.supported_payment_channels
+        .map((c) => String(c || "").trim().toLowerCase())
+        .filter(Boolean)
+    : [];
+  const supportedMerchantChannelSet =
+    rawSupportedMerchantChannels.length > 0
+      ? new Set(rawSupportedMerchantChannels)
+      : null;
+  const isChannelSupportedByMerchant = (ch) =>
+    !supportedMerchantChannelSet ||
+    supportedMerchantChannelSet.has(String(ch || "").trim().toLowerCase());
 
   if (queryVariants.length > 0) {
     if (Array.isArray(rule.excluded_merchants) && rule.excluded_merchants.length > 0) {
@@ -736,7 +792,18 @@ export function doesRuleMatchTransaction(
   }
   const keywordMatched = matchedKeywords.length > 0;
 
-  // Payment channel check + excluded_payment_channels + mobile-required detection
+  const allowNonGeneralMatched = Boolean(
+    queryVariants.length > 0 &&
+      Array.isArray(rule.allow_non_general_merchants) &&
+      rule.allow_non_general_merchants.length > 0 &&
+      hitsDirectionalExcludedMerchant(
+        queryVariants,
+        rule.allow_non_general_merchants,
+        merchantDisambiguation
+      )
+  );
+
+  // Payment channel check + merchant supported_payment_channels + excluded_payment_channels
   const ruleChannels = Array.isArray(rule.payment_channels)
     ? rule.payment_channels
     : [];
@@ -749,6 +816,9 @@ export function doesRuleMatchTransaction(
   let requiredPaymentChannels = [];
 
   if (hasExplicitMobileChannel) {
+    if (!isAutoTopup && !isChannelSupportedByMerchant(paymentChannel)) {
+      return { matched: false, reason: "merchant_unsupported_payment_channel" };
+    }
     const payLower = String(paymentChannel).trim().toLowerCase();
     const hitsStructuredExcl = excludedChannels.some(
       (ex) => String(ex).trim().toLowerCase() === payLower
@@ -776,16 +846,29 @@ export function doesRuleMatchTransaction(
   } else if (ruleChannels.length > 0 && paymentChannel !== null) {
     const allowsDirect = ruleChannels.some((pc) => isDirectCardChannel(pc));
     if (!allowsDirect) {
-      if (merchantLower && keywordMatched) {
-        requiredPaymentChannels = extractCanonicalMobileChannels(ruleChannels);
+      if (merchantLower && (keywordMatched || allowNonGeneralMatched)) {
+        const supportedMobile = extractCanonicalMobileChannels(
+          ruleChannels
+        ).filter((ch) => isChannelSupportedByMerchant(ch));
+        if (supportedMobile.length === 0) {
+          return {
+            matched: false,
+            reason: "merchant_unsupported_payment_channel",
+          };
+        }
+        requiredPaymentChannels = supportedMobile;
       } else if (
         allowMobileFallback &&
         merchantLower &&
         !isAutoTopup &&
         rule.category !== "auto_topup"
       ) {
-        const mobileCandidates = extractCanonicalMobileChannels(ruleChannels).filter(
-          (ch) => !RESERVED_AUTO_TOPUP_CHANNELS.includes(ch)
+        const mobileCandidates = extractCanonicalMobileChannels(
+          ruleChannels
+        ).filter(
+          (ch) =>
+            !RESERVED_AUTO_TOPUP_CHANNELS.includes(ch) &&
+            isChannelSupportedByMerchant(ch)
         );
         if (mobileCandidates.length > 0) {
           requiredPaymentChannels = mobileCandidates;
@@ -797,6 +880,38 @@ export function doesRuleMatchTransaction(
       } else {
         return { matched: false, reason: "channel_mismatch" };
       }
+    } else if (!isAutoTopup && !isChannelSupportedByMerchant("實體卡")) {
+      const supportedMobile = extractCanonicalMobileChannels(
+        ruleChannels
+      ).filter((ch) => isChannelSupportedByMerchant(ch));
+      if (
+        supportedMobile.length > 0 &&
+        merchantLower &&
+        (keywordMatched || allowNonGeneralMatched || allowMobileFallback)
+      ) {
+        requiredPaymentChannels = supportedMobile;
+      } else {
+        return {
+          matched: false,
+          reason: "merchant_unsupported_payment_channel",
+        };
+      }
+    }
+  } else if (
+    paymentChannel !== null &&
+    !isAutoTopup &&
+    !isChannelSupportedByMerchant("實體卡")
+  ) {
+    return { matched: false, reason: "merchant_unsupported_payment_channel" };
+  }
+
+  // Non-general merchant strict gate: blocks general & generic mobile-pay rules unless explicitly whitelisted
+  if (catalogEntry?.is_non_general_merchant && !isAutoTopup) {
+    if (!keywordMatched && !allowNonGeneralMatched) {
+      return {
+        matched: false,
+        reason: "non_general_merchant_requires_whitelist",
+      };
     }
   }
 

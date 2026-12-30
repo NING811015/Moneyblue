@@ -157,6 +157,7 @@ const ctx = {
   cardSeries: {},
   capGroupLabels: {},
   knownRegRuleIds: null,
+  ignoredRegRuleIds: [],
   merchantCatalog: [],
   overseasAcquirerMerchants: [...OVERSEAS_ACQUIRER_MERCHANTS],
   merchantDisambiguation: MERCHANT_DISAMBIGUATION,
@@ -485,6 +486,9 @@ const ctx = {
     ctx.knownRegRuleIds = Array.isArray(stateMap.known_reg_rule_ids)
       ? stateMap.known_reg_rule_ids
       : null;
+    ctx.ignoredRegRuleIds = Array.isArray(stateMap.ignored_reg_rule_ids)
+      ? stateMap.ignored_reg_rule_ids
+      : [];
     ctx.merchantCatalog = Array.isArray(ctx.seedMeta.merchant_catalog)
       ? ctx.seedMeta.merchant_catalog
       : [];

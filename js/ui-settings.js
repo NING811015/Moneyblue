@@ -600,23 +600,112 @@ function renderRegistrationBoard(ctx) {
     }
   }
 
-  const allItems = [...entries, ...monthlyCondItems];
-  if (allItems.length === 0) {
+  const ignoredSet = new Set(ctx.ignoredRegRuleIds || []);
+  const visibleEntries = [];
+  const ignoredEntries = [];
+  for (const entry of entries) {
+    if (ignoredSet.has(entry.rule.rule_id)) ignoredEntries.push(entry);
+    else visibleEntries.push(entry);
+  }
+
+  if (
+    visibleEntries.length === 0 &&
+    monthlyCondItems.length === 0 &&
+    ignoredEntries.length === 0
+  ) {
     return `<div class="muted">目前無有效卡片對應之需登錄活動。</div>`;
   }
 
+  const groupedMap = new Map();
+  const ungroupedEntries = [];
+  for (const entry of visibleEntries) {
+    const groupName = String(entry.rule.registration?.group_name || "").trim();
+    if (!groupName) {
+      ungroupedEntries.push(entry);
+      continue;
+    }
+    const key = `${entry.cardLabel}::${groupName}`;
+    if (!groupedMap.has(key)) {
+      groupedMap.set(key, {
+        groupName,
+        cardLabel: entry.cardLabel,
+        items: [],
+      });
+    }
+    groupedMap.get(key).items.push(entry);
+  }
+
+  const displayEntries = [...ungroupedEntries];
+  for (const grp of groupedMap.values()) {
+    if (grp.items.length >= 2) {
+      displayEntries.push({
+        kind: "reg_group",
+        tier: Math.min(...grp.items.map((i) => i.tier)),
+        isNewRule: grp.items.some((i) => i.isNewRule),
+        cardLabel: grp.cardLabel,
+        groupName: grp.groupName,
+        items: grp.items,
+      });
+    } else {
+      displayEntries.push(grp.items[0]);
+    }
+  }
+
+  const allItems = [...displayEntries, ...monthlyCondItems];
+
   const isDone = (it) =>
-    it.kind === "monthly_condition" ? it.checked : Boolean(it.status?.eligible);
+    it.kind === "monthly_condition"
+      ? it.checked
+      : it.kind === "reg_group"
+      ? it.items.every((x) => Boolean(x.status?.eligible))
+      : Boolean(it.status?.eligible);
+
+  const getSortName = (it) =>
+    it.kind === "monthly_condition"
+      ? it.actionTitle
+      : it.kind === "reg_group"
+      ? it.groupName
+      : it.rule.plan_name;
 
   allItems.sort((a, b) => {
     if (a.tier !== b.tier) return a.tier - b.tier;
     const aDone = isDone(a);
     const bDone = isDone(b);
     if (aDone !== bDone) return aDone ? 1 : -1;
-    const nameA = a.kind === "monthly_condition" ? a.actionTitle : a.rule.plan_name;
-    const nameB = b.kind === "monthly_condition" ? b.actionTitle : b.rule.plan_name;
-    return String(nameA).localeCompare(String(nameB), "zh-Hant");
+    return String(getSortName(a)).localeCompare(String(getSortName(b)), "zh-Hant");
   });
+
+  const renderRegStatusPill = (status) => {
+    if (Boolean(status?.eligible)) {
+      return '<span class="pill pill-ok">已登錄</span>';
+    }
+    if (status?.occupiedByOtherCard) {
+      return '<span class="pill">他卡已登</span>';
+    }
+    if (status?.limitReached) {
+      return '<span class="pill">上限已滿</span>';
+    }
+    return '<span class="pill pill-warn">未登錄</span>';
+  };
+
+  const buildRegMetaParts = (entry) => {
+    const { status, cycle, scope } = entry;
+    const blocked = Boolean(status.occupiedByOtherCard || status.limitReached);
+    const cycleLabel = getRegistrationCycleLabel(cycle);
+    const scopeLabel =
+      scope === "per_bank"
+        ? "同銀行共用"
+        : scope === "per_user"
+        ? "歸戶共用"
+        : "各卡獨立";
+    const yearInfo =
+      status.maxSuccessPerYear !== null
+        ? `年度 ${status.countThisYear}/${status.maxSuccessPerYear}`
+        : `年度 ${status.countThisYear} 次`;
+    const metaParts = [cycleLabel, scopeLabel, yearInfo];
+    if (status.warning && blocked) metaParts.push(status.warning);
+    return metaParts;
+  };
 
   const tierTitles = {
     0: "🔄 上期登錄／待辦條件",
@@ -625,7 +714,7 @@ function renderRegistrationBoard(ctx) {
   };
   const newRuleIds = Array.from(
     new Set(
-      entries.filter((e) => e.isNewRule).map((e) => e.rule.rule_id)
+      visibleEntries.filter((e) => e.isNewRule).map((e) => e.rule.rule_id)
     )
   );
 
@@ -666,18 +755,66 @@ function renderRegistrationBoard(ctx) {
       continue;
     }
 
-    const { rule, targetCard, status, cycle, scope, cardLabel, isNewRule } = item;
+    if (item.kind === "reg_group") {
+      const doneCount = item.items.filter((x) => Boolean(x.status?.eligible)).length;
+      const allDone = doneCount === item.items.length;
+      const sortedChildren = [...item.items].sort((a, b) =>
+        String(a.rule.plan_name).localeCompare(String(b.rule.plan_name), "zh-Hant")
+      );
+      html += `
+        <details class="reg-group">
+          <summary class="reg-group-summary">
+            <div class="reg-3line-body">
+              <div class="reg-3line-card">
+                <span>${ctx.escapeHtml(item.cardLabel)}</span>
+                ${item.isNewRule ? '<span class="badge-new">NEW</span>' : ""}
+              </div>
+              <div class="reg-3line-act">${ctx.escapeHtml(item.groupName)}</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+              <span class="pill ${allDone ? "pill-ok" : "pill-warn"}">已登 ${doneCount}/${
+        item.items.length
+      }</span>
+              <span class="muted">▾</span>
+            </div>
+          </summary>
+          <div class="reg-group-children">
+            ${sortedChildren
+              .map((child) => {
+                const { rule, targetCard, status } = child;
+                const done = Boolean(status.eligible);
+                const blocked = Boolean(
+                  status.occupiedByOtherCard || status.limitReached
+                );
+                const metaParts = buildRegMetaParts(child);
+                return `
+                  <div class="reg-row-3line ${done || blocked ? "dimmed" : ""}">
+                    <div class="reg-3line-body">
+                      <div class="reg-3line-act">${ctx.escapeHtml(rule.plan_name)}</div>
+                      <div class="reg-3line-meta">${ctx.escapeHtml(
+                        metaParts.join(" · ")
+                      )}</div>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                      ${renderRegStatusPill(status)}
+                      <button type="button" class="btn btn-xs" data-board-reg-rule="${ctx.escapeHtml(
+                        rule.rule_id
+                      )}" data-board-reg-card="${ctx.escapeHtml(
+                  targetCard.card_id
+                )}" aria-label="維護 ${ctx.escapeHtml(rule.plan_name)}">✏️</button>
+                    </div>
+                  </div>`;
+              })
+              .join("")}
+          </div>
+        </details>`;
+      continue;
+    }
+
+    const { rule, targetCard, status, cardLabel, isNewRule } = item;
     const done = Boolean(status.eligible);
     const blocked = Boolean(status.occupiedByOtherCard || status.limitReached);
-    const cycleLabel = getRegistrationCycleLabel(cycle);
-    const scopeLabel =
-      scope === "per_bank" ? "同銀行共用" : scope === "per_user" ? "歸戶共用" : "各卡獨立";
-    const yearInfo =
-      status.maxSuccessPerYear !== null
-        ? `年度 ${status.countThisYear}/${status.maxSuccessPerYear}`
-        : `年度 ${status.countThisYear} 次`;
-    const metaParts = [cycleLabel, scopeLabel, yearInfo];
-    if (status.warning && blocked) metaParts.push(status.warning);
+    const metaParts = buildRegMetaParts(item);
 
     html += `
       <div class="reg-row-3line ${done || blocked ? "dimmed" : ""}">
@@ -690,9 +827,7 @@ function renderRegistrationBoard(ctx) {
           <div class="reg-3line-meta">${ctx.escapeHtml(metaParts.join(" · "))}</div>
         </div>
         <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
-          <span class="pill ${done ? "pill-ok" : "pill-warn"}">${
-      done ? "已登錄" : "未登錄"
-    }</span>
+          ${renderRegStatusPill(status)}
           <button type="button" class="btn btn-xs" data-board-reg-rule="${ctx.escapeHtml(
             rule.rule_id
           )}" data-board-reg-card="${ctx.escapeHtml(
@@ -701,6 +836,37 @@ function renderRegistrationBoard(ctx) {
         </div>
       </div>`;
   }
+
+  if (ignoredEntries.length > 0) {
+    html += `
+      <details class="reg-group" style="margin-top:10px;">
+        <summary class="reg-group-summary">
+          <span>已隱藏活動（${ignoredEntries.length} 項）</span>
+          <span class="muted">▾</span>
+        </summary>
+        <div class="reg-group-children">
+          ${ignoredEntries
+            .map(
+              (entry) => `
+            <div class="reg-row-3line dimmed">
+              <div class="reg-3line-body">
+                <div class="reg-3line-card">${ctx.escapeHtml(entry.cardLabel)}</div>
+                <div class="reg-3line-act">${ctx.escapeHtml(entry.rule.plan_name)}</div>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                <button type="button" class="btn btn-xs" data-board-reg-rule="${ctx.escapeHtml(
+                  entry.rule.rule_id
+                )}" data-board-reg-card="${ctx.escapeHtml(
+                entry.targetCard.card_id
+              )}" aria-label="維護 ${ctx.escapeHtml(entry.rule.plan_name)}">✏️</button>
+              </div>
+            </div>`
+            )
+            .join("")}
+        </div>
+      </details>`;
+  }
+
   return html;
 }
 
@@ -826,6 +992,8 @@ function openRegPeriodModal(ctx, rule, targetCard) {
             .filter((c) => c && c.status === "active")
         ) || ctx.formatCardWithBank(targetCard.card_id);
 
+  const isIgnored = (ctx.ignoredRegRuleIds || []).includes(rule.rule_id);
+
   ctx.openModal({
     title: `活動登錄維護`,
     bodyHtml: `
@@ -876,6 +1044,27 @@ function openRegPeriodModal(ctx, rule, targetCard) {
       </div>
     `,
     actions: [
+      {
+        label: isIgnored ? "恢復顯示" : "隱藏活動",
+        className: "btn modal-act-left",
+        onClick: async () => {
+          const cur = Array.isArray(ctx.ignoredRegRuleIds)
+            ? ctx.ignoredRegRuleIds
+            : [];
+          const nextIds = isIgnored
+            ? cur.filter((id) => id !== rule.rule_id)
+            : Array.from(new Set([...cur, rule.rule_id]));
+          await setAppState(ctx.db, "ignored_reg_rule_ids", nextIds);
+          ctx.closeModal();
+          await ctx.reloadState();
+          ctx.renderActiveTab();
+          ctx.showToast(
+            isIgnored
+              ? `已恢復顯示「${rule.plan_name}」`
+              : `已隱藏「${rule.plan_name}」`
+          );
+        },
+      },
       { label: "取消", className: "btn", onClick: () => ctx.closeModal() },
       {
         label: "儲存",
@@ -1656,6 +1845,16 @@ function openRuleEditModal(
           )}" />
         </div>
       </div>
+      ${
+        baseRule.registration?.required
+          ? `<div class="field" style="margin-top:6px;">
+              <label for="re-reg-group">登錄群組名稱（選填，同卡同名將折疊）</label>
+              <input id="re-reg-group" name="re_reg_group" type="text" class="input input-sm" value="${ctx.escapeHtml(
+                baseRule.registration?.group_name || ""
+              )}" />
+            </div>`
+          : ""
+      }
       <div class="field" style="margin-top:6px;">
         <label for="re-summary">規則條件備忘</label>
         <input id="re-summary" name="re_summary" type="text" class="input input-sm" value="${ctx.escapeHtml(
@@ -1714,8 +1913,19 @@ function openRuleEditModal(
             document.getElementById("re-total-rate")?.value || 0
           );
 
+          const regGroupRaw =
+            document.getElementById("re-reg-group")?.value?.trim() || "";
+
           const updated = {
             ...baseRule,
+            ...(baseRule.registration?.required
+              ? {
+                  registration: {
+                    ...baseRule.registration,
+                    group_name: regGroupRaw || null,
+                  },
+                }
+              : {}),
             plan_name: planName,
             status: selStatus || "active",
             category: selCat || "general",

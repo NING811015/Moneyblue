@@ -834,6 +834,22 @@ details.accordion[open] > summary.acc-summary::after {
   margin-bottom: 8px;
   background: var(--surface);
 }
+.reg-group-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+}
+.reg-group-summary::-webkit-details-marker {
+  display: none;
+}
+.reg-group-children {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
 
 /* Lists & Audit */
 .list-row {
