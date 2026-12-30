@@ -46,12 +46,15 @@ import {
 const settingsState = {
   // Strictly only ① and ② open by default; ③~⑩ collapsed
   openAccordions: new Set(["switch", "reg"]),
+  openRegGroups: new Set(),
   auditOpen: false,
   cardMgmtFilter: "all", // "all" | "needs_expiry" | "needs_review"
   cardMgmtSearch: "",
   calYear: "",
   newProjCur: "JPY",
 };
+
+let lastBoardRegGroups = new Map();
 
 function extractTierNames(rule) {
   const names = [];
@@ -490,6 +493,7 @@ function collectMonthlyConditionEntries(ctx) {
 }
 
 function renderRegistrationBoard(ctx) {
+  lastBoardRegGroups = new Map();
   const today = ctx.todayIso();
   const activeRegRules = Object.values(ctx.rulesById).filter((r) => {
     if (!r || r.status === "inactive" || !r.registration?.required) return false;
@@ -756,13 +760,25 @@ function renderRegistrationBoard(ctx) {
     }
 
     if (item.kind === "reg_group") {
+      const groupKey = `${item.cardLabel}::${item.groupName}`;
+      lastBoardRegGroups.set(groupKey, item);
+      const isGroupOpen = settingsState.openRegGroups.has(groupKey);
       const doneCount = item.items.filter((x) => Boolean(x.status?.eligible)).length;
       const allDone = doneCount === item.items.length;
+      const registrableCount = item.items.filter(
+        (x) =>
+          !x.status?.eligible &&
+          !x.status?.occupiedByOtherCard &&
+          !x.status?.limitReached &&
+          Boolean(x.status?.periodKey)
+      ).length;
       const sortedChildren = [...item.items].sort((a, b) =>
         String(a.rule.plan_name).localeCompare(String(b.rule.plan_name), "zh-Hant")
       );
       html += `
-        <details class="reg-group">
+        <details class="reg-group" data-reg-group-key="${ctx.escapeHtml(groupKey)}" ${
+        isGroupOpen ? "open" : ""
+      }>
           <summary class="reg-group-summary">
             <div class="reg-3line-body">
               <div class="reg-3line-card">
@@ -779,6 +795,15 @@ function renderRegistrationBoard(ctx) {
             </div>
           </summary>
           <div class="reg-group-children">
+            ${
+              registrableCount > 0
+                ? `<div class="btn-row-right" style="margin-bottom:6px;">
+                    <button type="button" class="btn btn-xs btn-soft" data-reg-group-bulk-key="${ctx.escapeHtml(
+                      groupKey
+                    )}">當期全登錄（${registrableCount} 項）</button>
+                  </div>`
+                : ""
+            }
             ${sortedChildren
               .map((child) => {
                 const { rule, targetCard, status } = child;
@@ -838,8 +863,11 @@ function renderRegistrationBoard(ctx) {
   }
 
   if (ignoredEntries.length > 0) {
+    const isIgnoredOpen = settingsState.openRegGroups.has("__ignored__");
     html += `
-      <details class="reg-group" style="margin-top:10px;">
+      <details class="reg-group" data-reg-group-key="__ignored__" ${
+      isIgnoredOpen ? "open" : ""
+    } style="margin-top:10px;">
         <summary class="reg-group-summary">
           <span>已隱藏活動（${ignoredEntries.length} 項）</span>
           <span class="muted">▾</span>
@@ -4085,6 +4113,73 @@ export function renderSettingsTab(container, ctx) {
       const key = det.getAttribute("data-acc");
       if (det.open) settingsState.openAccordions.add(key);
       else settingsState.openAccordions.delete(key);
+    });
+  });
+
+  // Preserve open state of registration groups across re-renders
+  container
+    .querySelectorAll("details.reg-group[data-reg-group-key]")
+    .forEach((det) => {
+      det.addEventListener("toggle", () => {
+        const key = det.getAttribute("data-reg-group-key");
+        if (!key) return;
+        if (det.open) settingsState.openRegGroups.add(key);
+        else settingsState.openRegGroups.delete(key);
+      });
+    });
+
+  // Bulk register all eligible items in a registration group for current period
+  container.querySelectorAll("[data-reg-group-bulk-key]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const key = btn.getAttribute("data-reg-group-bulk-key");
+      const grp = key ? lastBoardRegGroups.get(key) : null;
+      if (!grp || !Array.isArray(grp.items)) return;
+
+      const today = ctx.todayIso();
+      const nowIso = new Date().toISOString();
+      const curYear = Number(String(today).slice(0, 4)) || new Date().getFullYear();
+      const toRegister = grp.items.filter(
+        (x) =>
+          !x.status?.eligible &&
+          !x.status?.occupiedByOtherCard &&
+          !x.status?.limitReached &&
+          Boolean(x.status?.periodKey)
+      );
+      if (toRegister.length === 0) return;
+
+      const records = toRegister.map(({ rule, targetCard, status }) => {
+        const periodKey = status.periodKey;
+        const yr = Number(String(periodKey).slice(0, 4)) || curYear;
+        return {
+          reg_id: `${rule.rule_id}__${targetCard.card_id}__${periodKey}`,
+          rule_id: rule.rule_id,
+          card_id: targetCard.card_id,
+          bank_id: targetCard.bank_id,
+          period_key: periodKey,
+          year: yr,
+          status: "registered",
+          updated_at: nowIso,
+        };
+      });
+      await bulkPut(ctx.db, "rule_registrations", records);
+
+      if (Array.isArray(ctx.knownRegRuleIds)) {
+        const newIds = toRegister
+          .map((x) => x.rule.rule_id)
+          .filter((id) => !ctx.knownRegRuleIds.includes(id));
+        if (newIds.length > 0) {
+          await setAppState(
+            ctx.db,
+            "known_reg_rule_ids",
+            Array.from(new Set([...ctx.knownRegRuleIds, ...newIds]))
+          );
+        }
+      }
+
+      settingsState.openRegGroups.add(key);
+      await ctx.reloadState();
+      ctx.renderActiveTab();
+      ctx.showToast(`已一次登錄「${grp.groupName}」當期 ${records.length} 項`);
     });
   });
 
