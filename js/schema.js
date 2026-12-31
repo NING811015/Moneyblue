@@ -932,6 +932,35 @@ export function validateAndBuildPatchDiff(existingData = {}, patchPayload) {
       revision: (prev?.revision || 0) + 1,
       updated_at: nowIso,
     };
+
+    // Protect existing non-empty personal card fields from being wiped to null by patches
+    if (prev) {
+      const protectedPersonalFields = [
+        "expiry_date",
+        "statement_day",
+        "due_day",
+        "card_tier_level",
+        "is_pinned",
+        "closed_date",
+      ];
+      for (const field of protectedPersonalFields) {
+        const hasPrevVal =
+          prev[field] !== undefined && prev[field] !== null && prev[field] !== "";
+        const patchVal = patchRec[field];
+        if (hasPrevVal && (patchVal === undefined || patchVal === null)) {
+          nextRec[field] = prev[field];
+        }
+      }
+      if (
+        prev.expiry_date !== undefined &&
+        prev.expiry_date !== null &&
+        prev.expiry_date !== "" &&
+        (patchRec.expiry_date === undefined || patchRec.expiry_date === null)
+      ) {
+        nextRec.needs_expiry_update = false;
+      }
+    }
+
     merged.cards[cardId] = nextRec;
     (prev ? updated.cards : added.cards).push({
       id: cardId,
