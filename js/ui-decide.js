@@ -170,6 +170,9 @@ function openCardDetailModal(ctx, card, item, txDate) {
     ]
       .filter(Boolean)
       .join(" · ");
+    const unmodeledList = Array.isArray(r.unmodeled_conditions)
+      ? r.unmodeled_conditions.filter((s) => String(s || "").trim())
+      : [];
     const rateDisplay = formatRuleRewardBadge(r, params, ctx);
     return `
       <div class="list-row" style="align-items:flex-start;">
@@ -195,6 +198,18 @@ function openCardDetailModal(ctx, card, item, txDate) {
               : ""
           }
           <div class="muted" style="margin-top:2px;">${ctx.escapeHtml(capText)}</div>
+          ${
+            unmodeledList.length > 0
+              ? unmodeledList
+                  .map(
+                    (u) =>
+                      `<div class="muted" style="margin-top:2px;">⚠️ ${ctx.escapeHtml(
+                        u
+                      )}</div>`
+                  )
+                  .join("")
+              : ""
+          }
         </div>
         <div style="font-weight:700;color:var(--accent);flex-shrink:0;">
           ${ctx.escapeHtml(rateDisplay)}
@@ -311,12 +326,26 @@ function renderRecCard(ctx, item, idx, isVerified, txDate) {
 
   const cardTitle = item.display_name || item.card_name;
 
+  const staticUnmodeledSet = new Set();
+  const collectUnmodeled = (ruleObj) => {
+    if (!ruleObj || !Array.isArray(ruleObj.unmodeled_conditions)) return;
+    for (const u of ruleObj.unmodeled_conditions) {
+      if (u) staticUnmodeledSet.add(String(u));
+    }
+  };
+  collectUnmodeled(primaryRule);
+  for (const ind of item.breakdown?.independent || []) {
+    if (ind?.rule_id) collectUnmodeled(ctx.rulesById[ind.rule_id]);
+  }
+
   const renewalWarnings = (item.warnings || []).filter((w) =>
     String(w).includes("待續約")
   );
   const otherWarnings = Array.from(
     new Set(
-      (item.warnings || []).filter((w) => !String(w).includes("待續約"))
+      (item.warnings || []).filter(
+        (w) => !String(w).includes("待續約") && !staticUnmodeledSet.has(String(w))
+      )
     )
   );
   const refRules = Array.isArray(item.reference_rules) ? item.reference_rules : [];
