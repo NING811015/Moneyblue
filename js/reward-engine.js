@@ -636,6 +636,7 @@ export function doesRuleMatchTransaction(
   }
 
   const normRegion = normalizeInputRegionCode(region, currency);
+  const isAnyChannelMode = channelMode === null;
   const normMode = channelMode === "online" ? "online" : "physical";
   const isOverseas =
     normRegion !== "TW" || currency !== "TWD" || Boolean(isOverseasAcquirer);
@@ -650,15 +651,29 @@ export function doesRuleMatchTransaction(
   }
   if (
     cScope === "foreign_physical" &&
-    !(normRegion !== "TW" && currency !== "TWD" && normMode === "physical")
+    !(
+      normRegion !== "TW" &&
+      currency !== "TWD" &&
+      (isAnyChannelMode || normMode === "physical")
+    )
   ) {
     return { matched: false, reason: "currency_scope_foreign_physical_only" };
   }
-  if (
-    cScope === "foreign_online" &&
-    !((normRegion !== "TW" || Boolean(isOverseasAcquirer)) && normMode === "online")
-  ) {
-    return { matched: false, reason: "currency_scope_foreign_online_only" };
+  if (cScope === "foreign_online") {
+    if (isAnyChannelMode) {
+      const hasMerchantQuery = Boolean(String(merchant || "").trim());
+      const hasRuleMerchants =
+        Array.isArray(rule.merchant_keywords) && rule.merchant_keywords.length > 0;
+      const allowOverseasOnline =
+        normRegion !== "TW" ||
+        Boolean(isOverseasAcquirer) ||
+        (hasMerchantQuery && hasRuleMerchants);
+      if (!allowOverseasOnline) {
+        return { matched: false, reason: "currency_scope_foreign_online_only" };
+      }
+    } else if (!((normRegion !== "TW" || Boolean(isOverseasAcquirer)) && normMode === "online")) {
+      return { matched: false, reason: "currency_scope_foreign_online_only" };
+    }
   }
   if ((cScope === "foreign" || cScope === "foreign_region") && !isOverseas) {
     return { matched: false, reason: "currency_scope_foreign_only" };

@@ -24,7 +24,7 @@ const decideState = {
   amountStr: "",
   selectedMobileChannel: null, // null === direct card ("實體卡")
   showMoreChannels: false,
-  channelMode: "physical", // "physical" | "online"
+  channelMode: null, // null === all (smart), or "physical" | "online"
   isOverseasAcquirer: false,
   channelTag: "",
   txDate: "",
@@ -604,7 +604,9 @@ export function renderDecideTab(container, ctx) {
       ? decideState.isOverseasAcquirer
         ? "online_overseas"
         : "online"
-      : "physical";
+      : decideState.channelMode === "physical"
+      ? "physical"
+      : "";
   const initialRes = renderDecideResultsHtml(ctx);
 
   container.innerHTML = `
@@ -775,7 +777,7 @@ export function renderDecideTab(container, ctx) {
   const applyDecideMerchant = (val) => {
     decideState.merchant = val;
     const det = ctx.detectMerchantDefaults(val);
-    if (det.matched) {
+    if (det.matched && decideState.channelMode !== null) {
       decideState.channelMode = det.defaultChannelMode;
       decideState.isOverseasAcquirer = det.isOverseasAcquirer;
       const mode3 =
@@ -858,7 +860,18 @@ export function renderDecideTab(container, ctx) {
   container.querySelectorAll("[data-dec-ch3]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const m = btn.getAttribute("data-dec-ch3");
-      if (m === "online_overseas") {
+      const current3Mode =
+        decideState.channelMode === "online"
+          ? decideState.isOverseasAcquirer
+            ? "online_overseas"
+            : "online"
+          : decideState.channelMode === "physical"
+          ? "physical"
+          : "";
+      if (m === current3Mode) {
+        decideState.channelMode = null;
+        decideState.isOverseasAcquirer = false;
+      } else if (m === "online_overseas") {
         decideState.channelMode = "online";
         decideState.isOverseasAcquirer = true;
       } else if (m === "online") {
@@ -910,7 +923,7 @@ export function renderDecideTab(container, ctx) {
     decideState.amountStr = "";
     decideState.selectedMobileChannel = null;
     decideState.showMoreChannels = false;
-    decideState.channelMode = "physical";
+    decideState.channelMode = null;
     decideState.isOverseasAcquirer = false;
     decideState.channelTag = "";
     decideState.txDate = ctx.todayIso();

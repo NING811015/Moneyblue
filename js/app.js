@@ -904,12 +904,72 @@ async function init() {
     showToast(`資料庫開啟失敗：${err.message}`);
   }
 
+const FX_AUTO_SYNC_KEY = "moneyblue_fx_last_sync_at";
+const FX_AUTO_SYNC_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const FX_AUTO_SYNC_URL = "https://open.er-api.com/v6/latest/TWD";
+
+function roundFxByCurrency(cur, val) {
+  const digits = cur === "VND" ? 5 : cur === "KRW" || cur === "JPY" ? 4 : 3;
+  const factor = 10 ** digits;
+  return Math.round(val * factor) / factor;
+}
+
+async function refreshFxRatesInBackground() {
+  try {
+    if (typeof navigator !== "undefined" && !navigator.onLine) return;
+    if (!ctx.db) return;
+    const lastSyncRaw =
+      typeof localStorage !== "undefined"
+        ? Number(localStorage.getItem(FX_AUTO_SYNC_KEY) || 0)
+        : 0;
+    if (Number.isFinite(lastSyncRaw) && Date.now() - lastSyncRaw < FX_AUTO_SYNC_INTERVAL_MS) {
+      return;
+    }
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
+    let res;
+    try {
+      res = await fetch(FX_AUTO_SYNC_URL, controller ? { signal: controller.signal } : undefined);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    if (!res || !res.ok) return;
+    const data = await res.json();
+    const apiRates = data && typeof data === "object" ? data.rates : null;
+    if (!apiRates || typeof apiRates !== "object") return;
+
+    const nextRates = { ...ctx.fxRates, TWD: 1 };
+    let updatedCount = 0;
+    for (const cur of Object.keys(DEFAULT_FX_RATES)) {
+      if (cur === "TWD") continue;
+      const rate = apiRates[cur];
+      if (typeof rate === "number" && Number.isFinite(rate) && rate > 0) {
+        const twdPerUnit = roundFxByCurrency(cur, 1 / rate);
+        if (Number.isFinite(twdPerUnit) && twdPerUnit > 0) {
+          nextRates[cur] = twdPerUnit;
+          updatedCount += 1;
+        }
+      }
+    }
+    if (updatedCount === 0) return;
+
+    await setAppState(ctx.db, "custom_fx_rates", nextRates);
+    ctx.fxRates = nextRates;
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(FX_AUTO_SYNC_KEY, String(Date.now()));
+    }
+  } catch {
+    // Silent failure when offline, timed out, or API unavailable
+  }
+}
+
   window.__moneyblue = {
     appVersion: APP_VERSION,
     getBootMs: () => ctx.bootMs,
   };
 
   registerServiceWorker();
+  refreshFxRatesInBackground();
 }
 
 init();
